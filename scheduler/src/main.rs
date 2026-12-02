@@ -83,8 +83,20 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 Ok(Cli::RunAllOnce)
             }
         }
-        "--list-jobs" => Ok(Cli::ListJobs),
-        "--help" | "-h" | "help" => Ok(Cli::Help),
+        "--list-jobs" => {
+            if let Some(extra) = rest.into_iter().next() {
+                Err(format!("unexpected argument for --list-jobs: {}", extra))
+            } else {
+                Ok(Cli::ListJobs)
+            }
+        }
+        "--help" | "-h" | "help" => {
+            if let Some(extra) = rest.into_iter().next() {
+                Err(format!("unexpected argument for help: {}", extra))
+            } else {
+                Ok(Cli::Help)
+            }
+        }
         other => Err(format!("unknown command '{}'.\n{}", other, usage())),
     }
 }
@@ -111,10 +123,12 @@ fn stagger_delay(name: &str, period_secs: u64, index: usize) -> Duration {
     Duration::from_secs((spread + jitter) % period)
 }
 
-fn print_outcome(label: &str, outcome: &JobOutcome) {
+/// Render an outcome line: the brief's `inserted=N` / `skipped=<note>` shape
+/// plus the per-run wall time every job run must report.
+fn format_outcome(outcome: &JobOutcome, elapsed_ms: u64) -> String {
     match &outcome.skipped {
-        Some(note) => println!("{} skipped={}", label, note),
-        None => println!("{} inserted={}", label, outcome.inserted),
+        Some(note) => format!("skipped={} elapsed_ms={}", note, elapsed_ms),
+        None => format!("inserted={} elapsed_ms={}", outcome.inserted, elapsed_ms),
     }
 }
 
@@ -135,16 +149,23 @@ async fn run_job_loop(
     ctx: JobCtx<ChClient>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
-    tokio::time::sleep(stagger_delay(name, period_secs, index)).await;
+    tokio::select! {
+        _ = tokio::time::sleep(stagger_delay(name, period_secs, index)) => {}
+        _ = shutdown.changed() => {
+            tracing::info!(job = name, "ingest loop stopping during stagger");
+            return;
+        }
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(period_secs.max(1)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = tick.tick() => {
+                let t = std::time::Instant::now();
                 match schedule::run_job(name, &ctx, None).await {
                     Ok(outcome) => match &outcome.skipped {
-                        Some(note) => tracing::info!(job = name, skipped = note, "ingest tick"),
-                        None => tracing::info!(job = name, inserted = outcome.inserted, "ingest tick"),
+                        Some(note) => tracing::info!(job = name, skipped = note, elapsed_ms = t.elapsed().as_millis() as u64, "ingest tick"),
+                        None => tracing::info!(job = name, inserted = outcome.inserted, elapsed_ms = t.elapsed().as_millis() as u64, "ingest tick"),
                     },
                     Err(err) => tracing::warn!(job = name, error = %err, "ingest tick failed"),
                 }
@@ -160,8 +181,15 @@ async fn run_job_loop(
 async fn run_once(job: &str, day: Option<NaiveDate>) {
     let settings = Settings::from_env();
     let ctx = build_ctx(&settings);
+    let t = std::time::Instant::now();
     match schedule::run_job(job, &ctx, day).await {
-        Ok(outcome) => print_outcome("job", &outcome),
+        Ok(outcome) => {
+            println!("job={}", job);
+            println!(
+                "{}",
+                format_outcome(&outcome, t.elapsed().as_millis() as u64)
+            );
+        }
         Err(err) => {
             eprintln!("error: {}", err);
             std::process::exit(1);
@@ -174,8 +202,13 @@ async fn run_all_once() {
     let ctx = build_ctx(&settings);
     let mut failed = 0;
     for (name, _) in schedule::JOBS {
+        let t = std::time::Instant::now();
         match schedule::run_job(name, &ctx, None).await {
-            Ok(outcome) => print_outcome(&format!("job={}", name), &outcome),
+            Ok(outcome) => println!(
+                "job={} {}",
+                name,
+                format_outcome(&outcome, t.elapsed().as_millis() as u64)
+            ),
             Err(err) => {
                 eprintln!("job={} error: {}", name, err);
                 failed += 1;
@@ -199,11 +232,12 @@ async fn serve() {
 
     tracing::info!(interval_secs = interval, "scheduler started");
     let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+    let http = reqwest::Client::new();
     let mut handles = Vec::new();
     for (index, (name, secs)) in schedule::JOBS.iter().enumerate() {
         let ctx = JobCtx {
             ch: ch.clone(),
-            http: reqwest::Client::new(),
+            http: http.clone(),
             endpoints: Endpoints::from_env(),
         };
         handles.push(tokio::spawn(run_job_loop(
@@ -363,5 +397,49 @@ mod tests {
     #[test]
     fn run_once_without_job_is_an_error() {
         assert!(parse_cli(&args(&["scheduler", "run-once"])).is_err());
+    }
+
+    #[test]
+    fn list_jobs_and_help_reject_trailing_args() {
+        assert!(parse_cli(&args(&["scheduler", "--list-jobs", "extra"])).is_err());
+        assert!(parse_cli(&args(&["scheduler", "--help", "extra"])).is_err());
+    }
+
+    #[test]
+    fn outcome_line_carries_brief_tokens_and_elapsed() {
+        let inserted = format_outcome(
+            &JobOutcome {
+                inserted: 5,
+                skipped: None,
+            },
+            12,
+        );
+        assert!(
+            inserted.contains("inserted=5"),
+            "ok line must carry verbatim inserted=N, got: {}",
+            inserted
+        );
+        assert!(
+            inserted.contains("elapsed_ms=12"),
+            "ok line must carry elapsed_ms, got: {}",
+            inserted
+        );
+        let skipped = format_outcome(
+            &JobOutcome {
+                inserted: 0,
+                skipped: Some("no-key".to_string()),
+            },
+            7,
+        );
+        assert!(
+            skipped.contains("skipped=no-key"),
+            "skip line must carry verbatim skipped=<note>, got: {}",
+            skipped
+        );
+        assert!(
+            skipped.contains("elapsed_ms=7"),
+            "skip line must carry elapsed_ms, got: {}",
+            skipped
+        );
     }
 }
