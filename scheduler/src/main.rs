@@ -6,6 +6,8 @@
 use backend_rs::{charts::alerts, db::pg_pool, ChClient, Settings};
 use std::time::Duration;
 
+mod parse;
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
