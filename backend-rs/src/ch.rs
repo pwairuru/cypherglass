@@ -238,7 +238,7 @@ impl ChClient {
     /// Insert rows into `table` via `FORMAT JSONEachRow`.
     ///
     /// `table` is used qualified exactly as passed; `columns` sets the
-    /// column list. Each row is serialized as one JSON array per line.
+    /// column list. Each row is serialized as one JSON object per line.
     /// Empty `rows` is a no-op `Ok(())`.
     pub async fn insert(
         &self,
@@ -256,6 +256,14 @@ impl ChClient {
             columns.join(", ")
         );
         for row in rows {
+            if row.len() != columns.len() {
+                tracing::warn!(
+                    expected = columns.len(),
+                    actual = row.len(),
+                    "clickhouse insert row length does not match columns"
+                );
+                return Err(ChError::parse_error());
+            }
             let obj: serde_json::Map<String, serde_json::Value> = columns
                 .iter()
                 .zip(row.iter())

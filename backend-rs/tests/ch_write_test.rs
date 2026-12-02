@@ -44,6 +44,35 @@ async fn ch_write_round_trip() {
     .await
     .expect("insert probe rows");
 
+    // Empty rows is a no-op Ok(()) — sends no request.
+    ch.insert("ch_write_probe", &["day", "v"], &[])
+        .await
+        .expect("empty insert is a no-op");
+
+    // Row/column length mismatch fails fast with parse_error, no request sent.
+    let err = ch
+        .insert(
+            "ch_write_probe",
+            &["day", "v"],
+            &[vec![serde_json::json!("2024-01-02")]],
+        )
+        .await
+        .expect_err("short row must fail");
+    assert_eq!(err.class(), "parse_error");
+    let err = ch
+        .insert(
+            "ch_write_probe",
+            &["day", "v"],
+            &[vec![
+                serde_json::json!("2024-01-02"),
+                serde_json::json!(7),
+                serde_json::json!("extra"),
+            ]],
+        )
+        .await
+        .expect_err("long row must fail");
+    assert_eq!(err.class(), "parse_error");
+
     let rows = ch
         .query("SELECT day, v FROM ch_write_probe ORDER BY day", &[])
         .await
