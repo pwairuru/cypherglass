@@ -157,9 +157,10 @@ pub async fn poll_address_usd<C: Ch>(
         });
     }
     let day_str = day_string(day);
-    let price_sql = format!(
-        "SELECT close FROM bitcoin.price_ohlc_daily WHERE day = '{day_str}' \
-         AND symbol = 'BTCUSDT' LIMIT 1"
+    let price_sql = with_day(
+        "SELECT close FROM bitcoin.price_ohlc_daily WHERE day = {day:Date} \
+         AND symbol = 'BTCUSDT' LIMIT 1",
+        &day_str,
     );
     let px = ctx
         .ch
@@ -181,8 +182,11 @@ pub async fn poll_address_usd<C: Ch>(
         .execute(&with_day(USD_COHORTS_SQL, &day_str))
         .await
         .map_err(JobError::ClickHouse)?;
+    // The `INSERT ... SELECT` writes exactly one mart row for the day, but
+    // `execute` reports no count: report 1 so central `inserted or skipped`
+    // logging distinguishes a successful run from a no-op skip.
     Ok(JobOutcome {
-        inserted: 0,
+        inserted: 1,
         skipped: None,
     })
 }
@@ -459,6 +463,7 @@ mod tests {
             .await
             .expect("poll succeeds");
 
+        assert_eq!(outcome.inserted, 1);
         assert!(outcome.skipped.is_none());
         let executes = ctx.ch.executes.lock().expect("executes");
         assert_eq!(executes.len(), 1);

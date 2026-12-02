@@ -26,14 +26,6 @@ const FRED_SERIES: &[(&str, &str)] = &[
     ("CPIAUCSL", "cpi_yoy"),
 ];
 
-/// Canonical macro column for a FRED series ID.
-fn fred_column(series_id: &str) -> Option<&'static str> {
-    FRED_SERIES
-        .iter()
-        .find(|(sid, _)| *sid == series_id)
-        .map(|(_, col)| *col)
-}
-
 /// One clock read per job run: today's UTC day (`YYYY-MM-DD`) plus the
 /// UTC-naive `updated_at` (`YYYY-MM-DD HH:MM:SS`, as in legacy `_now_utc`).
 ///
@@ -227,7 +219,8 @@ pub async fn poll_cross_asset<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobE
     })
 }
 
-/// A `YYYY-MM-DD`-shaped day: 10 chars, dashes at 4 and 7, digits elsewhere.
+/// A valid `YYYY-MM-DD` day: shape check plus real calendar date, so
+/// impossible values like `2024-13-99` are rejected.
 fn valid_day_shape(day: &str) -> bool {
     let b = day.as_bytes();
     b.len() == 10
@@ -236,6 +229,7 @@ fn valid_day_shape(day: &str) -> bool {
         && b[..4].iter().all(u8::is_ascii_digit)
         && b[5..7].iter().all(u8::is_ascii_digit)
         && b[8..].iter().all(u8::is_ascii_digit)
+        && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
 }
 
 /// An unset-or-blank config key: missing and empty both mean unconfigured.
@@ -297,13 +291,9 @@ pub async fn poll_macro<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> 
         });
     };
     let mut owned: Vec<(String, Vec<(String, f64)>)> = Vec::new();
-    for (sid, _col) in FRED_SERIES {
-        let Some(col) = fred_column(sid) else {
-            tracing::debug!(series = sid, "unknown FRED series key");
-            continue;
-        };
+    for (sid, col) in FRED_SERIES {
         let mut rows = fetch_fred(ctx, sid, &api_key).await?;
-        if col == "cpi_yoy" {
+        if *col == "cpi_yoy" {
             rows = cpi_yoy(&rows);
         }
         owned.push((col.to_string(), rows));
@@ -380,7 +370,8 @@ pub async fn poll_etf_flows<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobErr
             .await
             .map_err(|e| JobError::Http(e.to_string()))?
     } else {
-        std::fs::read_to_string(&source)
+        tokio::fs::read_to_string(&source)
+            .await
             .map_err(|e| JobError::Config(format!("ETF_FLOW_CSV unreadable: {e}")))?
     };
     let (_, now) = now_strings();
@@ -835,7 +826,7 @@ mod tests {
             "/flows.csv".to_string(),
             Route::json(
                 200,
-                "day,flow_btc,flow_usd\n2024-01-11,100.5,4600000\n2024-1-5,1,2\nbad,row\n",
+                "day,flow_btc,flow_usd\n2024-01-11,100.5,4600000\n2024-1-5,1,2\n2024-13-99,7,8\nbad,row\n",
             ),
         );
         let stub = test_support::start(routes).await;
