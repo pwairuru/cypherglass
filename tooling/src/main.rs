@@ -3,6 +3,8 @@ mod catalog_verify;
 mod ch;
 mod chart_docs;
 mod rotate_secrets;
+mod seed_cohort;
+mod verify_backfill;
 
 use clap::{Parser, Subcommand};
 
@@ -78,8 +80,18 @@ async fn main() {
         Cmd::SeedDev { .. } => not_implemented(),
         Cmd::E2eOnchain { .. } => not_implemented(),
         Cmd::BackfillDifficulty { .. } => not_implemented(),
-        Cmd::VerifyBackfill => not_implemented(),
-        Cmd::SeedCohortFixture => not_implemented(),
+        Cmd::VerifyBackfill => {
+            match verify_backfill::run(&ch::ChClient::from_env()).await {
+                Ok(()) => 0,
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
+        Cmd::SeedCohortFixture => {
+            match seed_cohort::run(&ch::ChClient::from_env()).await {
+                Ok(()) => 0,
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
     };
     std::process::exit(code);
 }
