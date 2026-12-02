@@ -9,12 +9,30 @@
 //! dominance/total only on today's row).
 
 use crate::ch::Ch;
-use crate::parse::{parse_fng, parse_funding, parse_kraken_ohlc};
+use crate::parse::{cpi_yoy, merge_macro};
+use crate::parse::{parse_1ml, parse_etf_csv, parse_fng, parse_funding, parse_kraken_ohlc};
 use crate::schedule::{JobCtx, JobError, JobOutcome};
 use chrono::Utc;
 use serde_json::Value;
 
 const SYMBOL: &str = "BTCUSDT";
+
+/// FRED series ID → `marts.macro_daily` column (values converted on load:
+/// M2 in $B → $T, CPI level → YoY %).
+const FRED_SERIES: &[(&str, &str)] = &[
+    ("DTWEXBGS", "dxy"),
+    ("M2SL", "m2_global_t"),
+    ("DFF", "fed_funds"),
+    ("CPIAUCSL", "cpi_yoy"),
+];
+
+/// Canonical macro column for a FRED series ID.
+fn fred_column(series_id: &str) -> Option<&'static str> {
+    FRED_SERIES
+        .iter()
+        .find(|(sid, _)| *sid == series_id)
+        .map(|(_, col)| *col)
+}
 
 /// One clock read per job run: today's UTC day (`YYYY-MM-DD`) plus the
 /// UTC-naive `updated_at` (`YYYY-MM-DD HH:MM:SS`, as in legacy `_now_utc`).
@@ -199,6 +217,244 @@ pub async fn poll_cross_asset<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobE
                 "total_mcap_t",
                 "updated_at",
             ],
+            &rows,
+        )
+        .await
+        .map_err(JobError::ClickHouse)?;
+    Ok(JobOutcome {
+        inserted: rows.len(),
+        skipped: None,
+    })
+}
+
+/// A `YYYY-MM-DD`-shaped day: 10 chars, dashes at 4 and 7, digits elsewhere.
+fn valid_day_shape(day: &str) -> bool {
+    let b = day.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..].iter().all(u8::is_ascii_digit)
+}
+
+/// An unset-or-blank config key: missing and empty both mean unconfigured.
+fn env_key(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// FRED observations → `[(day, value)]`; `'.'` missing values are skipped,
+/// as in legacy `fetch_fred`.
+async fn fetch_fred<C: Ch>(
+    ctx: &JobCtx<C>,
+    series_id: &str,
+    api_key: &str,
+) -> Result<Vec<(String, f64)>, JobError> {
+    let url = format!("{}/fred/series/observations", ctx.endpoints.fred);
+    let payload = get_json(
+        ctx,
+        url,
+        &[
+            ("series_id", series_id),
+            ("api_key", api_key),
+            ("file_type", "json"),
+            ("observation_start", "2015-01-01"),
+        ],
+    )
+    .await?;
+    let mut out = Vec::new();
+    for row in payload
+        .get("observations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let date = row.get("date").and_then(Value::as_str);
+        let value: Option<f64> = match row.get("value") {
+            Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+            Some(Value::Number(n)) => n.as_f64(),
+            _ => None,
+        };
+        match (date, value) {
+            (Some(d), Some(v)) if v.is_finite() => out.push((d.to_string(), v)),
+            _ => continue,
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Poll FRED macro series into `marts.macro_daily`.
+///
+/// No-op naming `FRED_API_KEY` when unset, with zero HTTP. M2 arrives in $B
+/// and is converted to $T by [`merge_macro`]; CPI level becomes YoY % via
+/// [`cpi_yoy`] before merging.
+pub async fn poll_macro<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> {
+    let Some(api_key) = env_key("FRED_API_KEY") else {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("FRED_API_KEY unset".to_string()),
+        });
+    };
+    let mut owned: Vec<(String, Vec<(String, f64)>)> = Vec::new();
+    for (sid, _col) in FRED_SERIES {
+        let Some(col) = fred_column(sid) else {
+            tracing::debug!(series = sid, "unknown FRED series key");
+            continue;
+        };
+        let mut rows = fetch_fred(ctx, sid, &api_key).await?;
+        if col == "cpi_yoy" {
+            rows = cpi_yoy(&rows);
+        }
+        owned.push((col.to_string(), rows));
+    }
+    let refs: Vec<(&str, &[(String, f64)])> = owned
+        .iter()
+        .map(|(col, rows)| (col.as_str(), rows.as_slice()))
+        .collect();
+    let merged = merge_macro(&refs);
+    if merged.is_empty() {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("no rows from upstream".to_string()),
+        });
+    }
+    let (_, now) = now_strings();
+    let rows: Vec<Vec<Value>> = merged
+        .into_iter()
+        .map(|(day, dxy, m2, fed, cpi)| {
+            vec![
+                Value::from(day),
+                Value::from(dxy),
+                Value::from(m2),
+                Value::from(fed),
+                Value::from(cpi),
+                Value::from(now.clone()),
+            ]
+        })
+        .collect();
+    ctx.ch
+        .insert(
+            "marts.macro_daily",
+            &[
+                "day",
+                "dxy",
+                "m2_global_t",
+                "fed_funds",
+                "cpi_yoy",
+                "updated_at",
+            ],
+            &rows,
+        )
+        .await
+        .map_err(JobError::ClickHouse)?;
+    Ok(JobOutcome {
+        inserted: rows.len(),
+        skipped: None,
+    })
+}
+
+/// Poll the ETF flow CSV (local path or URL) into `marts.etf_flows_daily`.
+///
+/// No-op naming `ETF_FLOW_CSV` when unset, with zero HTTP. Rows whose day is
+/// not `YYYY-MM-DD` shaped are skipped.
+pub async fn poll_etf_flows<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> {
+    let Some(source) = env_key("ETF_FLOW_CSV") else {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("ETF_FLOW_CSV unset".to_string()),
+        });
+    };
+    let text = if source.starts_with("http://") || source.starts_with("https://") {
+        let resp = ctx
+            .http
+            .get(&source)
+            .send()
+            .await
+            .map_err(|e| JobError::Http(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(JobError::Http(format!("upstream status {status}")));
+        }
+        resp.text()
+            .await
+            .map_err(|e| JobError::Http(e.to_string()))?
+    } else {
+        std::fs::read_to_string(&source)
+            .map_err(|e| JobError::Config(format!("ETF_FLOW_CSV unreadable: {e}")))?
+    };
+    let (_, now) = now_strings();
+    let rows: Vec<Vec<Value>> = parse_etf_csv(&text)
+        .into_iter()
+        .filter(|(day, _, _)| valid_day_shape(day))
+        .map(|(day, btc, usd)| {
+            vec![
+                Value::from(day),
+                Value::from(btc),
+                Value::from(usd),
+                Value::from(now.clone()),
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("no rows from upstream".to_string()),
+        });
+    }
+    ctx.ch
+        .insert(
+            "marts.etf_flows_daily",
+            &["day", "flow_btc", "flow_usd", "updated_at"],
+            &rows,
+        )
+        .await
+        .map_err(JobError::ClickHouse)?;
+    Ok(JobOutcome {
+        inserted: rows.len(),
+        skipped: None,
+    })
+}
+
+/// Poll 1ML network stats into `marts.lightning_daily`.
+///
+/// No-op naming `ONE_ML_TOKEN` when unset, with zero HTTP. An unreachable
+/// upstream or an unrecognized payload shape skips (never fails the job),
+/// as in legacy `poll_lightning`.
+pub async fn poll_lightning<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> {
+    let Some(token) = env_key("ONE_ML_TOKEN") else {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("ONE_ML_TOKEN unset".to_string()),
+        });
+    };
+    let url = format!("{}/network/stats", ctx.endpoints.one_ml);
+    let payload = match get_json(ctx, url, &[("token", token.as_str())]).await {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(JobOutcome {
+                inserted: 0,
+                skipped: Some(format!("1ML unreachable: {e}")),
+            });
+        }
+    };
+    let Some((capacity_btc, nodes)) = parse_1ml(&payload) else {
+        return Ok(JobOutcome {
+            inserted: 0,
+            skipped: Some("1ML response shape unrecognized".to_string()),
+        });
+    };
+    let (today, now) = now_strings();
+    let rows = vec![vec![
+        Value::from(today),
+        Value::from(capacity_btc),
+        Value::from(nodes),
+        Value::from(now),
+    ]];
+    ctx.ch
+        .insert(
+            "marts.lightning_daily",
+            &["day", "capacity_btc", "nodes", "updated_at"],
             &rows,
         )
         .await
@@ -439,5 +695,278 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0][1], Value::from(0.0001));
         assert_eq!(rows[0][2], Value::from(0.0));
+    }
+
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn fred_obs(rows: &[(&str, &str)]) -> String {
+        let obs: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(d, v)| serde_json::json!({"date": d, "value": v}))
+            .collect();
+        serde_json::json!({"observations": obs}).to_string()
+    }
+
+    fn fred_target(series: &str) -> String {
+        format!(
+            "/fred/series/observations?series_id={series}&api_key=test-key&file_type=json&observation_start=2015-01-01"
+        )
+    }
+
+    #[tokio::test]
+    async fn macro_unset_key_skips_with_zero_http() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("FRED_API_KEY");
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_macro(&ctx).await.expect("poll succeeds");
+
+        assert_eq!(outcome.inserted, 0);
+        assert!(
+            outcome
+                .skipped
+                .as_deref()
+                .unwrap_or_default()
+                .contains("FRED_API_KEY"),
+            "skip must name the key, got: {:?}",
+            outcome.skipped
+        );
+        assert!(
+            stub.hits.lock().expect("hits").is_empty(),
+            "no HTTP when key unset"
+        );
+        std::env::remove_var("FRED_API_KEY");
+    }
+
+    #[tokio::test]
+    async fn macro_merges_series_with_m2_and_cpi_conversions() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::set_var("FRED_API_KEY", "test-key");
+        let mut cpi = Vec::new();
+        for m in 1..=12 {
+            cpi.push((format!("2023-{m:02}-01"), "300".to_string()));
+        }
+        cpi.push(("2024-01-01".to_string(), "309".to_string()));
+        let cpi_ref: Vec<(&str, &str)> =
+            cpi.iter().map(|(d, v)| (d.as_str(), v.as_str())).collect();
+        let mut routes = HashMap::new();
+        routes.insert(
+            fred_target("DTWEXBGS"),
+            Route::json(
+                200,
+                &fred_obs(&[
+                    ("2024-01-01", "100"),
+                    ("2024-01-02", "101"),
+                    ("2024-01-03", "."),
+                ]),
+            ),
+        );
+        routes.insert(
+            fred_target("M2SL"),
+            Route::json(
+                200,
+                &fred_obs(&[("2024-01-01", "21000"), ("2024-01-02", "21200")]),
+            ),
+        );
+        routes.insert(
+            fred_target("DFF"),
+            Route::json(
+                200,
+                &fred_obs(&[("2024-01-01", "5.0"), ("2024-01-02", "5.25")]),
+            ),
+        );
+        routes.insert(
+            fred_target("CPIAUCSL"),
+            Route::json(200, &fred_obs(&cpi_ref)),
+        );
+        let stub = test_support::start(routes).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_macro(&ctx).await.expect("poll succeeds");
+
+        std::env::remove_var("FRED_API_KEY");
+        assert_eq!(outcome.inserted, 2);
+        let rows = ctx.ch.rows_for("marts.macro_daily");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::from("2024-01-01"));
+        assert_eq!(rows[0][1], Value::from(100.0));
+        assert_eq!(rows[0][2], Value::from(21.0));
+        assert_eq!(rows[0][3], Value::from(5.0));
+        assert!((rows[0][4].as_f64().expect("cpi") - 3.0).abs() < 1e-9);
+        assert_eq!(rows[1][0], Value::from("2024-01-02"));
+        assert_eq!(rows[1][2], Value::from(21.2));
+    }
+
+    #[tokio::test]
+    async fn etf_unset_source_skips_with_zero_http() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("ETF_FLOW_CSV");
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_etf_flows(&ctx).await.expect("poll succeeds");
+
+        assert_eq!(outcome.inserted, 0);
+        assert!(
+            outcome
+                .skipped
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ETF_FLOW_CSV"),
+            "skip must name the key, got: {:?}",
+            outcome.skipped
+        );
+        assert!(
+            stub.hits.lock().expect("hits").is_empty(),
+            "no HTTP when source unset"
+        );
+        std::env::remove_var("ETF_FLOW_CSV");
+    }
+
+    #[tokio::test]
+    async fn etf_url_csv_inserts_and_validates_day_shape() {
+        let _guard = ENV_LOCK.lock().await;
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/flows.csv".to_string(),
+            Route::json(
+                200,
+                "day,flow_btc,flow_usd\n2024-01-11,100.5,4600000\n2024-1-5,1,2\nbad,row\n",
+            ),
+        );
+        let stub = test_support::start(routes).await;
+        std::env::set_var("ETF_FLOW_CSV", format!("{}/flows.csv", stub.base));
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_etf_flows(&ctx).await.expect("poll succeeds");
+
+        std::env::remove_var("ETF_FLOW_CSV");
+        assert_eq!(outcome.inserted, 1);
+        let rows = ctx.ch.rows_for("marts.etf_flows_daily");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], Value::from("2024-01-11"));
+        assert_eq!(rows[0][1], Value::from(100.5));
+        assert_eq!(rows[0][2], Value::from(4_600_000.0));
+    }
+
+    #[tokio::test]
+    async fn etf_local_path_csv_inserts() {
+        let _guard = ENV_LOCK.lock().await;
+        let path = std::env::temp_dir().join("sched-etf-test.csv");
+        std::fs::write(&path, "day,flow_btc,flow_usd\n2024-01-12,-5.25,-1000\n")
+            .expect("write csv");
+        std::env::set_var("ETF_FLOW_CSV", &path);
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_etf_flows(&ctx).await.expect("poll succeeds");
+
+        std::env::remove_var("ETF_FLOW_CSV");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(outcome.inserted, 1);
+        let rows = ctx.ch.rows_for("marts.etf_flows_daily");
+        assert_eq!(rows[0][0], Value::from("2024-01-12"));
+        assert_eq!(rows[0][1], Value::from(-5.25));
+        assert!(
+            stub.hits.lock().expect("hits").is_empty(),
+            "local path must not hit HTTP"
+        );
+    }
+
+    #[tokio::test]
+    async fn lightning_unset_token_skips_with_zero_http() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("ONE_ML_TOKEN");
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_lightning(&ctx).await.expect("poll succeeds");
+
+        assert_eq!(outcome.inserted, 0);
+        assert!(
+            outcome
+                .skipped
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ONE_ML_TOKEN"),
+            "skip must name the key, got: {:?}",
+            outcome.skipped
+        );
+        assert!(
+            stub.hits.lock().expect("hits").is_empty(),
+            "no HTTP when token unset"
+        );
+        std::env::remove_var("ONE_ML_TOKEN");
+    }
+
+    #[tokio::test]
+    async fn lightning_stats_insert_today_row() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::set_var("ONE_ML_TOKEN", "tok");
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/network/stats".to_string(),
+            Route::json(
+                200,
+                &serde_json::json!({"data": {"total_capacity": 500000000000_i64, "node_count": 15000}})
+                    .to_string(),
+            ),
+        );
+        let stub = test_support::start(routes).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_lightning(&ctx).await.expect("poll succeeds");
+
+        std::env::remove_var("ONE_ML_TOKEN");
+        assert_eq!(outcome.inserted, 1);
+        let rows = ctx.ch.rows_for("marts.lightning_daily");
+        assert_eq!(rows.len(), 1);
+        let today = chrono::Utc::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(rows[0][0], Value::from(today.as_str()));
+        assert_eq!(rows[0][1], Value::from(5000.0));
+        assert_eq!(rows[0][2], Value::from(15000));
+        let hits = stub.hits.lock().expect("hits");
+        assert!(
+            hits.iter().any(|t| t == "/network/stats?token=tok"),
+            "exact 1ml path requested, got: {:?}",
+            *hits
+        );
+    }
+
+    #[tokio::test]
+    async fn lightning_unrecognized_shape_skips() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::set_var("ONE_ML_TOKEN", "tok");
+        let mut routes = HashMap::new();
+        routes.insert("/network/stats".to_string(), Route::json(200, "{}"));
+        let stub = test_support::start(routes).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_lightning(&ctx).await.expect("poll succeeds");
+
+        std::env::remove_var("ONE_ML_TOKEN");
+        assert_eq!(outcome.inserted, 0);
+        assert!(
+            outcome
+                .skipped
+                .as_deref()
+                .unwrap_or_default()
+                .contains("unrecognized"),
+            "skip must say unrecognized, got: {:?}",
+            outcome.skipped
+        );
+        assert!(ctx.ch.rows_for("marts.lightning_daily").is_empty());
     }
 }

@@ -71,22 +71,25 @@ impl<C: Ch> JobCtx<C> {
 
 /// Run one job by name.
 ///
-/// HTTP jobs (`price-hourly`, `funding`, `fear-greed`, `cross-asset`) are
-/// wired to their bodies; the remaining jobs land in Task 6, whose arms
-/// return `Config("not yet implemented")` until then.
+/// HTTP jobs (`price-hourly`, `funding`, `fear-greed`, `cross-asset`),
+/// keyed jobs (`macro`, `etf-flows`, `lightning`), day jobs (`cohorts`,
+/// `address-usd`), and the `sweeper` run are wired to their bodies.
 pub async fn run_job<C: Ch>(
     name: &str,
     ctx: &JobCtx<C>,
-    _day: Option<NaiveDate>,
+    day: Option<NaiveDate>,
 ) -> Result<JobOutcome, JobError> {
     match name {
         "price-hourly" => crate::jobs::price::poll_price_hourly(ctx).await,
         "funding" => crate::jobs::external::poll_funding(ctx).await,
         "fear-greed" => crate::jobs::external::poll_fear_greed(ctx).await,
         "cross-asset" => crate::jobs::external::poll_cross_asset(ctx).await,
-        "cohorts" | "sweeper" | "address-usd" | "macro" | "etf-flows" | "lightning" => {
-            Err(JobError::Config(format!("{}: not yet implemented", name)))
-        }
+        "macro" => crate::jobs::external::poll_macro(ctx).await,
+        "etf-flows" => crate::jobs::external::poll_etf_flows(ctx).await,
+        "lightning" => crate::jobs::external::poll_lightning(ctx).await,
+        "cohorts" => crate::jobs::cohorts::poll_cohorts(ctx, day).await,
+        "address-usd" => crate::jobs::cohorts::poll_address_usd(ctx, day).await,
+        "sweeper" => crate::jobs::cohorts::poll_sweeper(ctx).await,
         _ => Err(JobError::Config(format!("unknown job: {}", name))),
     }
 }

@@ -1,3 +1,4 @@
+pub mod cohorts;
 pub mod external;
 pub mod price;
 pub mod sweeper;
@@ -45,6 +46,11 @@ pub(crate) mod test_support {
     }
 
     /// Serve `routes` (path without query → response) until the test ends.
+    ///
+    /// A route key containing `?` matches the exact request target
+    /// (path + query); otherwise the query string is stripped before
+    /// matching. Exact matches win so one path can serve per-query bodies
+    /// (e.g. per-series FRED observations).
     pub async fn start(routes: HashMap<String, Route>) -> Stub {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -76,7 +82,8 @@ pub(crate) mod test_support {
                     hits.lock().expect("hits").push(target.clone());
                     let path = target.split('?').next().unwrap_or("/").to_string();
                     let (status, body) = routes
-                        .get(&path)
+                        .get(&target)
+                        .or_else(|| routes.get(&path))
                         .map(|r| (r.status, r.body.clone()))
                         .unwrap_or((404, "no route".to_string()));
                     let head = format!(
@@ -98,16 +105,42 @@ pub(crate) mod test_support {
         }
     }
 
-    /// [`Ch`] fake that records every insert.
+    /// One recorded `query` call: SQL plus (name, value) params.
+    pub type QueryCall = (String, Vec<(String, String)>);
+
+    /// [`Ch`] fake that records every insert, query, and execute.
+    ///
+    /// `query` replays one queued [`FakeCh::push_query_rows`] result per
+    /// call (empty when the queue runs dry) so day-job tests can script the
+    /// count → data → price-check call sequence.
     pub struct FakeCh {
         pub inserts: Mutex<Vec<(String, Vec<String>, Vec<Vec<Value>>)>>,
+        pub executes: Mutex<Vec<String>>,
+        pub queries: Mutex<Vec<QueryCall>>,
+        query_results: Mutex<std::collections::VecDeque<Vec<Vec<Value>>>>,
+        execute_err: Mutex<Option<String>>,
     }
 
     impl FakeCh {
         pub fn new() -> Self {
             Self {
                 inserts: Mutex::new(Vec::new()),
+                executes: Mutex::new(Vec::new()),
+                queries: Mutex::new(Vec::new()),
+                query_results: Mutex::new(std::collections::VecDeque::new()),
+                execute_err: Mutex::new(None),
             }
+        }
+
+        /// Queue one `query` result, consumed in call order.
+        pub fn push_query_rows(&self, rows: Vec<Vec<Value>>) {
+            self.query_results.lock().expect("queue").push_back(rows);
+        }
+
+        /// Make every `execute` fail with `err`.
+        pub fn with_execute_err(self, err: &str) -> Self {
+            *self.execute_err.lock().expect("err") = Some(err.to_string());
+            self
         }
 
         pub fn rows_for(&self, table: &str) -> Vec<Vec<Value>> {
@@ -124,14 +157,33 @@ pub(crate) mod test_support {
     impl Ch for FakeCh {
         async fn query(
             &self,
-            _sql: &str,
-            _params: &[(&str, &str)],
+            sql: &str,
+            params: &[(&str, &str)],
         ) -> Result<Vec<Vec<Value>>, String> {
-            Ok(vec![])
+            self.queries.lock().expect("queries").push((
+                sql.to_string(),
+                params
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            ));
+            Ok(self
+                .query_results
+                .lock()
+                .expect("queue")
+                .pop_front()
+                .unwrap_or_default())
         }
 
-        async fn execute(&self, _sql: &str) -> Result<(), String> {
-            Ok(())
+        async fn execute(&self, sql: &str) -> Result<(), String> {
+            self.executes
+                .lock()
+                .expect("executes")
+                .push(sql.to_string());
+            match &*self.execute_err.lock().expect("err") {
+                Some(err) => Err(err.clone()),
+                None => Ok(()),
+            }
         }
 
         async fn insert(
