@@ -130,7 +130,7 @@ All tables are `ReplacingMergeTree` on S3 (`storage_policy = 's3_main'`), ZSTD:
 - Projections in `04_projections.sql`, MVs in `05_mvs.sql`, marts in `06_marts.sql`, bloom indexes in `07_indexes.sql`,
   extended MVs in `08_extended_mvs.sql` (script/fee/size/value/outputs daily+hourly),
   derived marts in `09_derived_marts.sql` (supply, price_tech, risk, bands, issuance),
-  extra indexes in `10_extra_indexes.sql` (fresh volumes only; existing volumes apply manually via `scripts/e2e_onchain.py --apply-ddl` or `scripts/seed_dev.py`).
+  extra indexes in `10_extra_indexes.sql` (fresh volumes only; existing volumes apply manually via `cargo run -p tooling -- e2e-onchain --apply-ddl`).
 - Queries must use `FINAL` / `-Merge` combinators; `ReplacingMergeTree` returns duplicates otherwise. NVT supply window bounded to `<= to`.
 - Query via native port `9005` or HTTP `8124` on the host (dev compose maps `9005:9000`, `8124:8123`).
 

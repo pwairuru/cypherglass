@@ -3,6 +3,7 @@ mod catalog_generate;
 mod catalog_verify;
 mod ch;
 mod chart_docs;
+mod e2e_onchain;
 mod rotate_secrets;
 mod seed_cohort;
 mod seed_dev;
@@ -85,7 +86,13 @@ async fn main() {
                 Err(e) => { eprintln!("{e}"); 1 }
             }
         }
-        Cmd::E2eOnchain { .. } => not_implemented(),
+        Cmd::E2eOnchain { apply_ddl, seed, check } => {
+            let api = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8002".into());
+            match e2e_onchain::run(&ch::ChClient::from_env(), &api, apply_ddl, seed, check).await {
+                Ok(()) => 0,
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
         Cmd::BackfillDifficulty { execute } => {
             match backfill_difficulty::run(&ch::ChClient::from_env(), execute).await {
                 Ok(()) => 0,
