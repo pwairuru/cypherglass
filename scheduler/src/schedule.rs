@@ -71,16 +71,20 @@ impl<C: Ch> JobCtx<C> {
 
 /// Run one job by name.
 ///
-/// Only the unknown-name arm is wired here; per-job bodies land in Tasks
-/// 5–6, whose arms return `Config("not yet implemented")` until then.
+/// HTTP jobs (`price-hourly`, `funding`, `fear-greed`, `cross-asset`) are
+/// wired to their bodies; the remaining jobs land in Task 6, whose arms
+/// return `Config("not yet implemented")` until then.
 pub async fn run_job<C: Ch>(
     name: &str,
-    _ctx: &JobCtx<C>,
+    ctx: &JobCtx<C>,
     _day: Option<NaiveDate>,
 ) -> Result<JobOutcome, JobError> {
     match name {
-        "price-hourly" | "funding" | "fear-greed" | "cross-asset" | "cohorts" | "sweeper"
-        | "address-usd" | "macro" | "etf-flows" | "lightning" => {
+        "price-hourly" => crate::jobs::price::poll_price_hourly(ctx).await,
+        "funding" => crate::jobs::external::poll_funding(ctx).await,
+        "fear-greed" => crate::jobs::external::poll_fear_greed(ctx).await,
+        "cross-asset" => crate::jobs::external::poll_cross_asset(ctx).await,
+        "cohorts" | "sweeper" | "address-usd" | "macro" | "etf-flows" | "lightning" => {
             Err(JobError::Config(format!("{}: not yet implemented", name)))
         }
         _ => Err(JobError::Config(format!("unknown job: {}", name))),

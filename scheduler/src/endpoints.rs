@@ -32,7 +32,7 @@ impl Endpoints {
     pub fn from_env() -> Self {
         Self {
             binance_spot: var_or("SCHED_BINANCE_SPOT_URL", "https://api.binance.us"),
-            binance_fapi: var_or("SCHED_BINANCE_FAPI_URL", "https://api.fapi.binance.com"),
+            binance_fapi: var_or("SCHED_BINANCE_FAPI_URL", "https://fapi.binance.com"),
             kraken: var_or("SCHED_KRAKEN_URL", "https://api.kraken.com"),
             fng: var_or("SCHED_FNG_URL", "https://api.alternative.me"),
             coingecko: var_or("SCHED_COINGECKO_URL", "https://api.coingecko.com"),
