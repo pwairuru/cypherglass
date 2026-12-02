@@ -2,6 +2,7 @@ mod catalog_generate;
 mod catalog_verify;
 mod ch;
 mod chart_docs;
+mod rotate_secrets;
 
 use clap::{Parser, Subcommand};
 
@@ -71,7 +72,9 @@ async fn main() {
         Cmd::ChartDocs { check } => {
             chart_docs::run_in(&catalog_generate::repo_root(), check)
         }
-        Cmd::RotateSecrets { .. } => not_implemented(),
+        Cmd::RotateSecrets { rotate_jwt, .. } => {
+            rotate_secrets::run(&catalog_generate::repo_root().join(".env"), rotate_jwt)
+        }
         Cmd::SeedDev { .. } => not_implemented(),
         Cmd::E2eOnchain { .. } => not_implemented(),
         Cmd::BackfillDifficulty { .. } => not_implemented(),

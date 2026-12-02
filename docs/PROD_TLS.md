@@ -27,8 +27,8 @@ on the frontend. Do not expose `5433/6381/6382/8124/9000/9010/8332` beyond
 loopback; both compose files now bind them to `127.0.0.1`.
 
 Secrets (prod, before first `up`):
-1. `python3 scripts/rotate_secrets.py --check` must print OK.
-2. Safe anytime: `python3 scripts/rotate_secrets.py --rotate-jwt`.
+1. `cargo run -p tooling -- rotate-secrets --check` must print OK.
+2. Safe anytime: `cargo run -p tooling -- rotate-secrets --rotate-jwt`.
 3. Manual (baked into volumes on first start — set before first `up`):
    `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `BITCOIN_RPC_PASSWORD`,
    `VALKEY_PASSWORD`, `AWS_SECRET_ACCESS_KEY`. `docker-compose.prod.yml`
@@ -36,5 +36,5 @@ Secrets (prod, before first `up`):
 4. Valkey: prod compose passes `VALKEY_PASSWORD` via `command --requirepass`
    and healthcheck auth; set `VALKEY_URL=redis://:PASS@valkey:6379/0` (or
    `valkey://`) wherever the API runs.
-5. Never commit `.env` (gitignored). JWT must be 32+ random bytes
-   (`python3 -c "import secrets; print(secrets.token_hex(32))"`).
+5. Never commit `.env` (gitignored). JWT must be 64 hex chars
+   (`cargo run -p tooling -- rotate-secrets --rotate-jwt`).

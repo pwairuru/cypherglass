@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // registry record; fields asserted in tests
 pub struct Metric {
     pub id: String,
     pub title: String,
@@ -276,9 +277,9 @@ pub fn run(catalog_path: &Path, ledger_path: &Path, self_test: bool) -> i32 {
         }
         return 1;
     }
-    println!("catalog OK: {} charts, {}/{m} metrics, 0 unknown",
-        catalog.get("charts").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
-        m = metrics.len());
+    let n_charts = catalog.get("charts").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let n_metrics = metrics.len();
+    println!("catalog OK: {n_charts} charts, {n_metrics}/{n_metrics} metrics, 0 unknown");
     0
 }
 
