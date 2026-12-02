@@ -807,14 +807,32 @@
   z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 4px;
+  gap: 2px;
+  min-width: 190px;
+  padding: 6px;
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
   background: hsl(var(--popover));
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
-  max-height: 320px;
+  max-height: 340px;
   overflow-y: auto;
+}
+/* Flyout entries are a labelled submenu, not another strip of icon-only
+   tool buttons. */
+.drawing-flyout button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 30px;
+  gap: 8px;
+  padding: 0 8px;
+}
+.drawing-flyout button .flyout-label {
+  font-size: 0.75rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: inherit;
 }
 .chart-desc-below {
   margin: 8px 0 0;

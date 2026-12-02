@@ -80,7 +80,7 @@ interface Group { id: string; label: string; Icon: LucideIcon; tools: GroupTool[
 // onTool(name) -> activateChartTool(chart, name).
 const GROUPS: Group[] = [
   {
-    id: "lines", label: "Lines", Icon: Spline,
+    id: "lines", label: "Lines and rays", Icon: TrendingUp,
     tools: [
       { name: "line", label: "Trend line", Icon: TrendingUp },
       { name: "horizontal-line", label: "Horizontal line", Icon: Minus },
@@ -262,6 +262,7 @@ export default function DrawingPanel({ chartKey: _chartKey, onTool, onClear, onU
                   onClick={() => pick(name)}
                 >
                   <ToolIcon size={16} aria-hidden="true" />
+                  <span className="flyout-label">{toolLabel}</span>
                 </button>
               ))}
             </div>

@@ -21,7 +21,7 @@ describe("DrawingPanel", () => {
   it("groups trend line variants behind the Lines flyout", () => {
     const onTool = setup();
     expect(screen.queryByRole("button", { name: /^horizontal line$/i })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /lines tools/i }));
+    fireEvent.click(screen.getByRole("button", { name: /lines and rays tools/i }));
     for (const label of [
       /^trend line$/i,
       /^horizontal line$/i,
@@ -33,6 +33,9 @@ describe("DrawingPanel", () => {
     ]) {
       expect(screen.getByRole("menuitem", { name: label })).toBeInTheDocument();
     }
+    expect(screen.getByRole("menuitem", { name: /^horizontal line$/i })).toHaveTextContent(
+      "Horizontal line",
+    );
     fireEvent.click(screen.getByRole("menuitem", { name: /^horizontal line$/i }));
     expect(onTool).toHaveBeenCalledWith("horizontal-line");
     expect(screen.queryByRole("menu", { name: /lines/i })).not.toBeInTheDocument();
