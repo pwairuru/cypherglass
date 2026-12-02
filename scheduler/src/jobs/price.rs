@@ -31,6 +31,20 @@ fn as_i64(v: &Value) -> Option<i64> {
     }
 }
 
+/// A JSON timestamp coerced to unix secs. Non-finite floats and negative
+/// values are rejected so a garbage `ts` never inserts.
+fn as_ts(v: &Value) -> Option<i64> {
+    if let Value::Number(n) = v {
+        if let Some(f) = n.as_f64() {
+            if !f.is_finite() {
+                return None;
+            }
+        }
+    }
+    let ts = as_i64(v)?;
+    (ts >= 0).then_some(ts)
+}
+
 /// A JSON string-or-number coerced to `f64`.
 fn as_f64(v: &Value) -> Option<f64> {
     match v {
@@ -68,7 +82,7 @@ fn binance_rows(payload: &Value) -> Vec<Vec<Value>> {
     for row in payload.as_array().into_iter().flatten() {
         let Some(arr) = row.as_array() else { continue };
         let (Some(ts_ms), Some(o), Some(h), Some(l), Some(c), Some(vol)) = (
-            arr.first().and_then(as_i64),
+            arr.first().and_then(as_ts),
             arr.get(1).and_then(as_f64),
             arr.get(2).and_then(as_f64),
             arr.get(3).and_then(as_f64),
@@ -106,7 +120,7 @@ fn kraken_rows(payload: &Value) -> Vec<Vec<Value>> {
     for row in rows.into_iter().flatten() {
         let Some(arr) = row.as_array() else { continue };
         let (Some(ts), Some(o), Some(h), Some(l), Some(c), Some(vol)) = (
-            arr.first().and_then(as_i64),
+            arr.first().and_then(as_ts),
             arr.get(1).and_then(as_f64),
             arr.get(2).and_then(as_f64),
             arr.get(3).and_then(as_f64),
@@ -294,5 +308,57 @@ mod tests {
             "exact kraken fallback path requested, got: {:?}",
             *hits
         );
+    }
+
+    #[tokio::test]
+    async fn negative_ts_row_skipped() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/api/v3/klines".to_string(),
+            Route::json(
+                200,
+                &serde_json::json!([
+                    [
+                        -1000,
+                        "42000.5",
+                        "42100.0",
+                        "41900.0",
+                        "42050.25",
+                        "123.456",
+                        1704070800000_i64,
+                        "0",
+                        0,
+                        "0",
+                        "0",
+                        "0"
+                    ],
+                    [
+                        1704070800000_i64,
+                        "42050.25",
+                        "42200.0",
+                        "42000.0",
+                        "42150.75",
+                        "98.765",
+                        1704074400000_i64,
+                        "0",
+                        0,
+                        "0",
+                        "0",
+                        "0"
+                    ],
+                ])
+                .to_string(),
+            ),
+        );
+        let stub = test_support::start(routes).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_price_hourly(&ctx).await.expect("poll succeeds");
+
+        assert_eq!(outcome.inserted, 1);
+        let rows = ctx.ch.rows_for("bitcoin.price_ohlc_hourly");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][2], Value::from(1_704_070_800_i64));
     }
 }

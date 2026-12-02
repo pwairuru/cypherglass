@@ -16,17 +16,17 @@ use serde_json::Value;
 
 const SYMBOL: &str = "BTCUSDT";
 
-/// UTC-naive `updated_at` (`YYYY-MM-DD HH:MM:SS`), as in legacy `_now_utc`.
-fn updated_now() -> String {
-    Utc::now()
-        .naive_utc()
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
-}
-
-/// Today's UTC day as `YYYY-MM-DD`.
-fn today_iso() -> String {
-    Utc::now().date_naive().format("%Y-%m-%d").to_string()
+/// One clock read per job run: today's UTC day (`YYYY-MM-DD`) plus the
+/// UTC-naive `updated_at` (`YYYY-MM-DD HH:MM:SS`, as in legacy `_now_utc`).
+///
+/// Both strings derive from the same instant so a midnight-UTC rollover
+/// between two `Utc::now()` calls can never misattribute the today-row.
+fn now_strings() -> (String, String) {
+    let now = Utc::now().naive_utc();
+    (
+        now.date().format("%Y-%m-%d").to_string(),
+        now.format("%Y-%m-%d %H:%M:%S").to_string(),
+    )
 }
 
 /// A JSON string-or-number coerced to `f64`.
@@ -66,7 +66,7 @@ async fn get_json<C: Ch>(
 pub async fn poll_fear_greed<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> {
     let url = format!("{}/fng/", ctx.endpoints.fng);
     let payload = get_json(ctx, url, &[("limit", "90"), ("format", "json")]).await?;
-    let now = updated_now();
+    let (_, now) = now_strings();
     let rows: Vec<Vec<Value>> = parse_fng(&payload)
         .into_iter()
         .map(|(day, value)| {
@@ -100,8 +100,13 @@ pub async fn poll_fear_greed<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobEr
 /// Poll Binance funding + open interest into `marts.funding_daily`.
 ///
 /// Per-day last rate wins ([`parse_funding`]). Open interest lands only on
-/// today's row, `0.0` elsewhere. An OI fetch failure yields `0.0` everywhere:
-/// the column is `Float64`, so legacy's `None` cannot be represented.
+/// today's row, `0.0` elsewhere. An OI fetch failure yields `0.0` on today's
+/// row too: the column is non-nullable `Float64`, so legacy's `None` is not
+/// representable, and failing the whole job would discard the primary
+/// funding-rate rows over an auxiliary field. `0.0` is this table's existing
+/// no-OI sentinel (every non-today row carries it by design), and a genuine
+/// open-interest measurement is never exactly zero, so no consumer can
+/// mistake the sentinel for data.
 pub async fn poll_funding<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError> {
     let funding_url = format!("{}/fapi/v1/fundingRate", ctx.endpoints.binance_fapi);
     let payload = get_json(ctx, funding_url, &[("symbol", SYMBOL), ("limit", "100")]).await?;
@@ -112,8 +117,7 @@ pub async fn poll_funding<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobError
         .ok()
         .and_then(|p| p.get("openInterest").and_then(as_f64))
         .unwrap_or(0.0);
-    let today = today_iso();
-    let now = updated_now();
+    let (today, now) = now_strings();
     let rows: Vec<Vec<Value>> = by_day
         .into_iter()
         .map(|(day, rate)| {
@@ -165,8 +169,7 @@ pub async fn poll_cross_asset<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobE
         .and_then(|g| g.pointer("/data/total_market_cap/usd"))
         .and_then(as_f64)
         .map(|t| t / 1e12);
-    let today = today_iso();
-    let now = updated_now();
+    let (today, now) = now_strings();
     let rows: Vec<Vec<Value>> = ethbtc
         .into_iter()
         .map(|(day, eth)| {
@@ -398,5 +401,43 @@ mod tests {
             "exact coingecko path requested, got: {:?}",
             *hits
         );
+    }
+
+    #[tokio::test]
+    async fn oi_failure_zeroes_today_row_but_keeps_rates() {
+        // OI fetch 500s: the funding-rate rows must still insert with the
+        // no-OI sentinel on today's row.
+        let day_ms = chrono::Utc::now()
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .expect("midnight")
+            .and_utc()
+            .timestamp_millis();
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/fapi/v1/fundingRate".to_string(),
+            Route::json(
+                200,
+                &serde_json::json!([
+                    {"fundingTime": day_ms, "fundingRate": 0.0001},
+                ])
+                .to_string(),
+            ),
+        );
+        routes.insert(
+            "/fapi/v1/openInterest".to_string(),
+            Route::json(500, "boom"),
+        );
+        let stub = test_support::start(routes).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let outcome = poll_funding(&ctx).await.expect("poll succeeds");
+
+        assert_eq!(outcome.inserted, 1);
+        let rows = ctx.ch.rows_for("marts.funding_daily");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][1], Value::from(0.0001));
+        assert_eq!(rows[0][2], Value::from(0.0));
     }
 }
