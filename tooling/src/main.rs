@@ -1,6 +1,7 @@
 mod catalog_generate;
 mod catalog_verify;
 mod ch;
+mod chart_docs;
 
 use clap::{Parser, Subcommand};
 
@@ -67,7 +68,9 @@ async fn main() {
             let ledger_path = ledger.unwrap_or_else(|| root.join("docs/charts/parity-ledger.md"));
             catalog_verify::run(&root.join("docs/charts/chart-catalog.yaml"), &ledger_path, self_test)
         }
-        Cmd::ChartDocs { .. } => not_implemented(),
+        Cmd::ChartDocs { check } => {
+            chart_docs::run_in(&catalog_generate::repo_root(), check)
+        }
         Cmd::RotateSecrets { .. } => not_implemented(),
         Cmd::SeedDev { .. } => not_implemented(),
         Cmd::E2eOnchain { .. } => not_implemented(),

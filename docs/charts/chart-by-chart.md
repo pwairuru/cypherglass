@@ -1,6 +1,6 @@
 # Chart-by-chart design contract
 
-Generated from `docs/charts/chart-catalog.yaml` on 2026-11-24. Do not hand-edit this file; edit the catalog and regenerate with `python3 scripts/build_chart_docs.py`.
+Generated from `docs/charts/chart-catalog.yaml` on 2026-11-24. Do not hand-edit this file; edit the catalog and regenerate with `cargo run -p tooling -- chart-docs`.
 
 Catalog: **109 charts**, **68 existing**, **41 new**, covering **267 metrics**.
 
