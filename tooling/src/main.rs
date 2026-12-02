@@ -4,6 +4,7 @@ mod ch;
 mod chart_docs;
 mod rotate_secrets;
 mod seed_cohort;
+mod seed_dev;
 mod verify_backfill;
 
 use clap::{Parser, Subcommand};
@@ -77,7 +78,12 @@ async fn main() {
         Cmd::RotateSecrets { rotate_jwt, .. } => {
             rotate_secrets::run(&catalog_generate::repo_root().join(".env"), rotate_jwt)
         }
-        Cmd::SeedDev { .. } => not_implemented(),
+        Cmd::SeedDev { limit_days } => {
+            match seed_dev::run(&ch::ChClient::from_env(), limit_days.unwrap_or(0)).await {
+                Ok(()) => 0,
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
         Cmd::E2eOnchain { .. } => not_implemented(),
         Cmd::BackfillDifficulty { .. } => not_implemented(),
         Cmd::VerifyBackfill => {
