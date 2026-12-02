@@ -23,3 +23,6 @@ prompt.txt
 /target
 
 .superpowers/
+
+# superpowers worktrees (isolated plan workspaces, never commit contents)
+.worktrees/
