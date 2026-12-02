@@ -91,6 +91,24 @@ impl ChClient {
     }
 }
 
+pub trait ChOps {
+    async fn q(&self, sql: &str) -> Result<Vec<Value>, String>;
+    async fn cmd(&self, sql: &str) -> Result<(), String>;
+    async fn insert(&self, table: &str, columns: &[&str], rows: &[Value]) -> Result<(), String>;
+}
+
+impl ChOps for ChClient {
+    async fn q(&self, sql: &str) -> Result<Vec<Value>, String> {
+        self.query(sql).await
+    }
+    async fn cmd(&self, sql: &str) -> Result<(), String> {
+        self.command(sql).await
+    }
+    async fn insert(&self, table: &str, columns: &[&str], rows: &[Value]) -> Result<(), String> {
+        self.insert_json(table, columns, rows).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

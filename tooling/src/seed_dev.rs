@@ -1,4 +1,4 @@
-use crate::ch::ChClient;
+use crate::ch::ChOps;
 use chrono::{NaiveDate, Utc};
 use rand::{Rng, SeedableRng};
 use rand::rngs::StdRng;
@@ -91,8 +91,8 @@ fn num(row: &Value, key: &str) -> f64 {
     }).unwrap_or(0.0)
 }
 
-pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
-    let rows = ch.query("SELECT day, countMerge(block_count), sumMerge(reward_sum) FROM bitcoin.mv_blocks_daily GROUP BY day ORDER BY day").await?;
+pub async fn run<C: ChOps>(ch: &C, limit_days: usize) -> Result<(), String> {
+    let rows = ch.q("SELECT day, countMerge(block_count), sumMerge(reward_sum) FROM bitcoin.mv_blocks_daily GROUP BY day ORDER BY day").await?;
     if rows.is_empty() {
         return Err("no mv_blocks_daily — decoder/seed chain first".into());
     }
@@ -126,8 +126,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
         daily_rows.push(json!({"source": "binance", "symbol": "BTCUSDT", "day": day_str(d),
             "open": o, "high": o.max(cl) * 1.02, "low": o.min(cl) * 0.98, "close": cl, "volume": (10 + i) as u64}));
     }
-    ch.command("ALTER TABLE bitcoin.price_ohlc_daily DELETE WHERE symbol = 'BTCUSDT' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("bitcoin.price_ohlc_daily", &["source", "symbol", "day", "open", "high", "low", "close", "volume"], &daily_rows).await?;
+    ch.cmd("ALTER TABLE bitcoin.price_ohlc_daily DELETE WHERE symbol = 'BTCUSDT' SETTINGS mutations_sync = 1").await?;
+    ch.insert("bitcoin.price_ohlc_daily", &["source", "symbol", "day", "open", "high", "low", "close", "volume"], &daily_rows).await?;
     println!("price_ohlc_daily: {}", daily_rows.len());
 
     let mut hourly_rows = vec![];
@@ -141,8 +141,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
                 "open": px, "high": px * 1.005, "low": px * 0.995, "close": px, "volume": 1.0}));
         }
     }
-    ch.command("ALTER TABLE bitcoin.price_ohlc_hourly DELETE WHERE symbol = 'BTCUSDT' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("bitcoin.price_ohlc_hourly", &["source", "symbol", "ts", "open", "high", "low", "close", "volume"], &hourly_rows).await?;
+    ch.cmd("ALTER TABLE bitcoin.price_ohlc_hourly DELETE WHERE symbol = 'BTCUSDT' SETTINGS mutations_sync = 1").await?;
+    ch.insert("bitcoin.price_ohlc_hourly", &["source", "symbol", "ts", "open", "high", "low", "close", "volume"], &hourly_rows).await?;
     println!("price_ohlc_hourly: {}", hourly_rows.len());
 
     // price tech
@@ -175,8 +175,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
         "sma200": s200[i], "ema21": e21[i], "mayer": mayer[i], "ath": ath[i],
         "drawdown": dd[i], "ath_distance": athd[i], "volatility30": vol[i],
         "rsi14": rsi14[i], "bull_support": bull[i], "updated_at": now })).collect();
-    ch.command("ALTER TABLE marts.price_tech_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.price_tech_daily", &["day", "close", "sma20", "sma50", "sma200", "ema21", "mayer", "ath", "drawdown", "ath_distance", "volatility30", "rsi14", "bull_support", "updated_at"], &tech_rows).await?;
+    ch.cmd("ALTER TABLE marts.price_tech_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.price_tech_daily", &["day", "close", "sma20", "sma50", "sma200", "ema21", "mayer", "ath", "drawdown", "ath_distance", "volatility30", "rsi14", "bull_support", "updated_at"], &tech_rows).await?;
     println!("price_tech_daily done");
 
     // supply
@@ -185,8 +185,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
         "subsidy_btc": rewards[i],
         "inflation_annual": if supply[i] != 0.0 { rewards[i] * 365.0 / supply[i] } else { 0.0 },
         "updated_at": now })).collect();
-    ch.command("ALTER TABLE marts.supply_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.supply_daily", &["day", "supply_btc", "issued_btc", "subsidy_btc", "inflation_annual", "updated_at"], &sup_rows).await?;
+    ch.cmd("ALTER TABLE marts.supply_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.supply_daily", &["day", "supply_btc", "issued_btc", "subsidy_btc", "inflation_annual", "updated_at"], &sup_rows).await?;
     println!("supply_daily done");
 
     // hodl
@@ -201,8 +201,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
             "band_1m": b1m as i64, "band_3m": b3m as i64, "band_6m": b6m as i64,
             "band_1y": b1y as i64, "band_2y": b2y as i64, "band_5y_plus": b5p as i64, "updated_at": now})
     }).collect();
-    ch.command("ALTER TABLE marts.hodl_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.hodl_daily", &["day", "band_1d", "band_1w", "band_1m", "band_3m", "band_6m", "band_1y", "band_2y", "band_5y_plus", "updated_at"], &hodl_rows).await?;
+    ch.cmd("ALTER TABLE marts.hodl_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.hodl_daily", &["day", "band_1d", "band_1w", "band_1m", "band_3m", "band_6m", "band_1y", "band_2y", "band_5y_plus", "updated_at"], &hodl_rows).await?;
     println!("hodl_daily done");
 
     // valuation
@@ -226,8 +226,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
         ("marts.sopr_daily", &sopr_rows, &["day", "sopr", "updated_at"][..]),
         ("marts.puell_daily", &puell_rows, &["day", "puell", "updated_at"][..]),
     ] {
-        ch.command(&format!("ALTER TABLE {tbl} DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1")).await?;
-        ch.insert_json(tbl, cols, rws).await?;
+        ch.cmd(&format!("ALTER TABLE {tbl} DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1")).await?;
+        ch.insert(tbl, cols, rws).await?;
         println!("{tbl} done {}", rws.len());
     }
 
@@ -246,8 +246,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
             "ma2y": m2, "ma2y_x5": m2 * 5.0, "ma111": m111, "ma350": m350, "ma350_x2": m350 * 2.0,
             "cvdd_proxy": (m200w + m2) / 2.0 * 0.9, "balanced_proxy": (m200w + m2) / 2.0, "updated_at": now})
     }).collect();
-    ch.command("ALTER TABLE marts.bands_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.bands_daily", &["day", "ma200w", "heat_200w", "ma2y", "ma2y_x5", "ma111", "ma350", "ma350_x2", "cvdd_proxy", "balanced_proxy", "updated_at"], &band_rows).await?;
+    ch.cmd("ALTER TABLE marts.bands_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.bands_daily", &["day", "ma200w", "heat_200w", "ma2y", "ma2y_x5", "ma111", "ma350", "ma350_x2", "cvdd_proxy", "balanced_proxy", "updated_at"], &band_rows).await?;
     println!("bands_daily done");
 
     // risk
@@ -263,8 +263,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
             "risk_sopr": comp(sopr, 0.97, 0.1), "risk_puell": comp(pu, 0.5, 1.5),
             "risk_mayer": comp(mayer[i], 0.6, 1.8), "regime": regime, "updated_at": now})
     }).collect();
-    ch.command("ALTER TABLE marts.risk_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.risk_daily", &["day", "risk", "risk_mvrv", "risk_nupl", "risk_sopr", "risk_puell", "risk_mayer", "regime", "updated_at"], &risk_rows).await?;
+    ch.cmd("ALTER TABLE marts.risk_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.risk_daily", &["day", "risk", "risk_mvrv", "risk_nupl", "risk_sopr", "risk_puell", "risk_mayer", "regime", "updated_at"], &risk_rows).await?;
     println!("risk_daily done");
 
     // issuance
@@ -277,8 +277,8 @@ pub async fn run(ch: &ChClient, limit_days: usize) -> Result<(), String> {
             "s2f": s2f, "s2f_fair": if closes[i] != 0.0 { closes[i] * 1.1 } else { 0.001 },
             "next_halving_days": (210000 - (h % 210000)) / 144, "updated_at": now})
     }).collect();
-    ch.command("ALTER TABLE marts.issuance_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
-    ch.insert_json("marts.issuance_daily", &["day", "height", "subsidy_sat", "s2f", "s2f_fair", "next_halving_days", "updated_at"], &iss_rows).await?;
+    ch.cmd("ALTER TABLE marts.issuance_daily DELETE WHERE day >= '2009-01-01' SETTINGS mutations_sync = 1").await?;
+    ch.insert("marts.issuance_daily", &["day", "height", "subsidy_sat", "s2f", "s2f_fair", "next_halving_days", "updated_at"], &iss_rows).await?;
     println!("issuance_daily done");
     println!("SEED OK");
     Ok(())

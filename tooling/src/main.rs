@@ -1,3 +1,4 @@
+mod backfill_difficulty;
 mod catalog_generate;
 mod catalog_verify;
 mod ch;
@@ -85,7 +86,12 @@ async fn main() {
             }
         }
         Cmd::E2eOnchain { .. } => not_implemented(),
-        Cmd::BackfillDifficulty { .. } => not_implemented(),
+        Cmd::BackfillDifficulty { execute } => {
+            match backfill_difficulty::run(&ch::ChClient::from_env(), execute).await {
+                Ok(()) => 0,
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
         Cmd::VerifyBackfill => {
             match verify_backfill::run(&ch::ChClient::from_env()).await {
                 Ok(()) => 0,

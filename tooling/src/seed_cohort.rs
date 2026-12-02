@@ -1,4 +1,4 @@
-use crate::ch::ChClient;
+use crate::ch::ChOps;
 use serde_json::{json, Value};
 
 pub const OUTPUT_COLS: [&str; 13] = ["txid", "output_index", "value_sat", "script_pubkey_hex", "script_type", "address", "spent", "spending_txid", "spent_height", "spent_time", "block_height", "timestamp", "updated_at"];
@@ -20,10 +20,10 @@ pub fn fixture_rows() -> (Vec<Value>, Vec<Value>) {
     (outs, ins)
 }
 
-pub async fn run(ch: &ChClient) -> Result<(), String> {
+pub async fn run<C: ChOps>(ch: &C) -> Result<(), String> {
     let (outs, ins) = fixture_rows();
-    ch.insert_json("bitcoin.outputs_v2", &OUTPUT_COLS, &outs).await?;
-    ch.insert_json("bitcoin.inputs_v2", &INPUT_COLS, &ins).await?;
+    ch.insert("bitcoin.outputs_v2", &OUTPUT_COLS, &outs).await?;
+    ch.insert("bitcoin.inputs_v2", &INPUT_COLS, &ins).await?;
     println!("fixture outputs+inputs inserted");
     Ok(())
 }

@@ -1,4 +1,4 @@
-use crate::ch::ChClient;
+use crate::ch::ChOps;
 
 pub const QUERIES: [(&str, &str); 7] = [
     ("base total", "SELECT count() FROM bitcoin.blocks_v2"),
@@ -10,9 +10,9 @@ pub const QUERIES: [(&str, &str); 7] = [
     ("era sample", "SELECT day, avgMerge(avg_difficulty) FROM bitcoin.mv_blocks_daily WHERE day IN ('2009-06-01', '2009-12-31', '2010-01-15', '2010-02-15') GROUP BY day ORDER BY day"),
 ];
 
-pub async fn run(ch: &ChClient) -> Result<(), String> {
+pub async fn run<C: ChOps>(ch: &C) -> Result<(), String> {
     for (label, sql) in QUERIES {
-        let rows = ch.query(sql).await?;
+        let rows = ch.q(sql).await?;
         println!("{label}: {rows:?}");
     }
     Ok(())
