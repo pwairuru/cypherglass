@@ -196,6 +196,113 @@ impl ChClient {
         Ok(rows)
     }
 
+    /// Execute a raw SQL statement (DDL or `INSERT ... SELECT`).
+    ///
+    /// The SQL is POSTed as-is with no output format appended. A non-200
+    /// status or a `Code:`-prefixed body is [`ChError::http_error()`].
+    pub async fn execute(&self, sql: &str) -> Result<(), ChError> {
+        let url = self.build_query_url(&[]);
+
+        let response = self
+            .client
+            .post(&url)
+            .basic_auth(&self.user, Some(&self.password))
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(sql.to_string())
+            .send()
+            .await
+            .map_err(|e| {
+                let classified = ChError::from_reqwest(&e);
+                tracing::warn!(error = %e, class = %classified.class, "clickhouse execute request failed");
+                classified
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            tracing::warn!(%status, "clickhouse execute returned non-success status");
+            return Err(ChError::http_error());
+        }
+
+        let body = response.text().await.map_err(|e| {
+            tracing::warn!(error = %e, "clickhouse execute response body unreadable");
+            ChError::parse_error()
+        })?;
+        if body.trim_start().starts_with("Code:") {
+            tracing::warn!("clickhouse execute returned error body");
+            return Err(ChError::http_error());
+        }
+
+        Ok(())
+    }
+
+    /// Insert rows into `table` via `FORMAT JSONEachRow`.
+    ///
+    /// `table` is used qualified exactly as passed; `columns` sets the
+    /// column list. Each row is serialized as one JSON array per line.
+    /// Empty `rows` is a no-op `Ok(())`.
+    pub async fn insert(
+        &self,
+        table: &str,
+        columns: &[&str],
+        rows: &[Vec<serde_json::Value>],
+    ) -> Result<(), ChError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+
+        let mut body = format!(
+            "INSERT INTO {} ({}) FORMAT JSONEachRow\n",
+            table,
+            columns.join(", ")
+        );
+        for row in rows {
+            let obj: serde_json::Map<String, serde_json::Value> = columns
+                .iter()
+                .zip(row.iter())
+                .map(|(col, val)| ((*col).to_string(), val.clone()))
+                .collect();
+            let line = serde_json::to_string(&obj).map_err(|e| {
+                tracing::warn!(error = %e, "clickhouse insert row is not serializable");
+                ChError::parse_error()
+            })?;
+            body.push_str(&line);
+            body.push('\n');
+        }
+
+        let url = self.build_query_url(&[]);
+
+        let response = self
+            .client
+            .post(&url)
+            .basic_auth(&self.user, Some(&self.password))
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| {
+                let classified = ChError::from_reqwest(&e);
+                tracing::warn!(error = %e, class = %classified.class, "clickhouse insert request failed");
+                classified
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            tracing::warn!(%status, "clickhouse insert returned non-success status");
+            return Err(ChError::http_error());
+        }
+
+        let text = response.text().await.map_err(|e| {
+            tracing::warn!(error = %e, "clickhouse insert response body unreadable");
+            ChError::parse_error()
+        })?;
+        if text.trim_start().starts_with("Code:") {
+            tracing::warn!("clickhouse insert returned error body");
+            return Err(ChError::http_error());
+        }
+
+        Ok(())
+    }
+
     /// Execute a two-column series query and map it to [`SeriesPoint`]s.
     pub async fn query_series(
         &self,
