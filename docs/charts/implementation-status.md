@@ -10,8 +10,8 @@ This is the evidence-backed status of the implementation, separate from the desi
 
 | Area | Implementation | Evidence |
 |---|---|---|
-| Catalog generation | YAML → typed frontend catalog + backend JSON | `python3 scripts/generate_chart_catalog.py --check` |
-| Catalog validation | 109 charts, 267/267 metrics, axes, variants, series, ledger ids | `python3 scripts/verify_chart_catalog.py --ledger docs/charts/parity-ledger.md --self-test` |
+| Catalog generation | YAML → typed frontend catalog + backend JSON | `cargo run -p tooling -- catalog-generate --check` |
+| Catalog validation | 109 charts, 267/267 metrics, axes, variants, series, ledger ids | `cargo run -p tooling -- catalog-verify --ledger docs/charts/parity-ledger.md --self-test` |
 | Backend chart API | index, spec, multi-series, CSV, OHLC alias | `GET /api/v1/charts`, `/charts/{id}`, `/charts/{id}/series`, `/charts/{id}/series.csv`, `/ohlc/{grain}` |
 | Series transforms | raw, %, index=100, z-score, SMA7/SMA30, downsampling | `cargo test -p backend-rs --lib charts::` |
 | Chart controls | range presets incl. All/Cycle/custom, grain, per-axis log, halvings, thresholds, % mode, legend toggles | Playwright smoke at 1440 |
@@ -28,8 +28,8 @@ This is the evidence-backed status of the implementation, separate from the desi
 ## Verification commands
 
 ```bash
-python3 scripts/verify_chart_catalog.py --ledger docs/charts/parity-ledger.md --self-test
-python3 scripts/build_chart_docs.py --check
+cargo run -p tooling -- catalog-verify --ledger docs/charts/parity-ledger.md --self-test
+cargo run -p tooling -- chart-docs --check
 cd frontend && npm run charts:check
 cd frontend && npx vitest run
 cd frontend && npx tsc --noEmit

@@ -9,8 +9,6 @@ juicefs/juicefs-bin
 docker-compose.yml.bak
 additions.txt
 # build artifacts / local caches (never commit, disk-heavy)
-__pycache__/
-.pytest_cache/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/

@@ -926,7 +926,7 @@ mod tests {
         // String()`) reverses the 32 internal digest bytes and hex-encodes
         // them. rust-bitcoin `BlockHash`/`Txid` Display follows the same
         // convention; these constants were produced by an INDEPENDENT
-        // implementation — python3 `hashlib.sha256(sha256(payload))` over the
+        // implementation — an independent double-SHA256 (`SHA256(SHA256(payload))`) over the
         // exact consensus bytes of the fixture below, byte-reversed — because
         // no Go toolchain exists in this env for a direct chainhash
         // comparison. If the display convention drifts, this breaks loudly

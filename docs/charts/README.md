@@ -27,20 +27,20 @@ This folder is the working set for the chart parity programme.
 
 ```bash
 # Validate catalog coverage, series references and ledger chart ids
-python3 scripts/verify_chart_catalog.py --ledger docs/charts/parity-ledger.md
+cargo run -p tooling -- catalog-verify --ledger docs/charts/parity-ledger.md
 
 # Regenerate the human-readable chart contract and tracker
-python3 scripts/build_chart_docs.py
+cargo run -p tooling -- chart-docs
 
 # CI check that chart-by-chart.md and implementation-tracker.md are current
-python3 scripts/build_chart_docs.py --check
+cargo run -p tooling -- chart-docs --check
 
 # Self-test the validator (deliberately breaks a catalog copy)
-python3 scripts/verify_chart_catalog.py --self-test
+cargo run -p tooling -- catalog-verify --self-test
 
 # Regenerate typed frontend catalog + backend catalog JSON
-python3 scripts/generate_chart_catalog.py
-python3 scripts/generate_chart_catalog.py --check
+cargo run -p tooling -- catalog-generate
+cargo run -p tooling -- catalog-generate --check
 
 # Full checks
 cd frontend && npx vitest run && npx tsc --noEmit

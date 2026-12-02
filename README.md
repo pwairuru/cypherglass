@@ -153,8 +153,8 @@ The chart parity programme is documented as a catalog-driven spec, not ad-hoc co
 - `docs/charts/implementation-status.md` — what shipped, verified commands, deviations and remaining data-dependent charts.
 - `docs/charts/parity-ledger.md` — 90/91 parity units designed (social excluded).
 - `docs/superpowers/plans/2026-11-24-chart-platform-parity.md` — implementation plan.
-- `python3 scripts/verify_chart_catalog.py` — CI gate.
-- `python3 scripts/generate_chart_catalog.py` — YAML → typed frontend catalog + backend JSON.
+- `cargo run -p tooling -- catalog-verify --ledger docs/charts/parity-ledger.md --self-test` — CI gate.
+- `cargo run -p tooling -- catalog-generate` — YAML → typed frontend catalog + backend JSON.
 - `cargo run -p scheduler` — chart-alert evaluation loop (separate binary).
 
 Implemented routes: `/charts` (109-card catalog), `/charts/:chartId` (catalog-driven chart host), `/compare`, `/alerts`, `/layouts`. Backend routes: `/api/v1/charts`, `/api/v1/charts/{id}/series`, `/api/v1/charts/{id}/series.csv`, `/api/v1/charts/layouts`, `/api/v1/charts/{id}/annotations`, `/api/v1/alerts`. See `docs/charts/implementation-status.md` for verified status and remaining data-dependent charts.
