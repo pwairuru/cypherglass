@@ -6,6 +6,7 @@
 use backend_rs::{charts::alerts, db::pg_pool, ChClient, Settings};
 use std::time::Duration;
 
+mod jobs;
 mod parse;
 
 #[tokio::main]
