@@ -126,7 +126,7 @@ pub fn normalise_chart(chart: &Value) -> Value {
     Value::Object(out)
 }
 
-fn yaml_to_json(v: serde_yaml::Value) -> Value {
+pub(crate) fn yaml_to_json(v: serde_yaml::Value) -> Value {
     match v {
         serde_yaml::Value::Null => Value::Null,
         serde_yaml::Value::Bool(b) => Value::Bool(b),

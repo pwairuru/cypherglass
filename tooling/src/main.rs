@@ -1,4 +1,5 @@
 mod catalog_generate;
+mod catalog_verify;
 mod ch;
 
 use clap::{Parser, Subcommand};
@@ -61,7 +62,11 @@ fn not_implemented() -> i32 {
 async fn main() {
     let code = match Cli::parse().cmd {
         Cmd::CatalogGenerate { check } => catalog_generate::run(&catalog_generate::repo_root(), check),
-        Cmd::CatalogVerify { .. } => not_implemented(),
+        Cmd::CatalogVerify { ledger, self_test } => {
+            let root = catalog_generate::repo_root();
+            let ledger_path = ledger.unwrap_or_else(|| root.join("docs/charts/parity-ledger.md"));
+            catalog_verify::run(&root.join("docs/charts/chart-catalog.yaml"), &ledger_path, self_test)
+        }
         Cmd::ChartDocs { .. } => not_implemented(),
         Cmd::RotateSecrets { .. } => not_implemented(),
         Cmd::SeedDev { .. } => not_implemented(),
