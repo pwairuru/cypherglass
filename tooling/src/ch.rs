@@ -122,7 +122,7 @@ mod tests {
         );
         assert_eq!(
             body,
-            "INSERT INTO bitcoin.blocks_v2 (height, hash) FORMAT JSONEachRow\n{\"hash\":\"abc\",\"height\":0}\n"
+            "INSERT INTO bitcoin.blocks_v2 (height, hash) FORMAT JSONEachRow\n{\"height\":0,\"hash\":\"abc\"}\n"
         );
     }
 }

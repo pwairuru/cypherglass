@@ -9,8 +9,8 @@
     "preview": "vite preview --port 5173",
     "test": "vitest",
     "e2e": "playwright test",
-    "charts:generate": "cd .. && python3 scripts/generate_chart_catalog.py",
-    "charts:check": "cd .. && python3 scripts/generate_chart_catalog.py --check"
+    "charts:generate": "cd .. && cargo run -p tooling -- catalog-generate",
+    "charts:check": "cd .. && cargo run -p tooling -- catalog-generate --check"
   },
   "dependencies": {
     "@qfo/qfchart": "^0.8.7",

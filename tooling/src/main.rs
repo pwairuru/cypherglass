@@ -1,3 +1,4 @@
+mod catalog_generate;
 mod ch;
 
 use clap::{Parser, Subcommand};
@@ -59,7 +60,7 @@ fn not_implemented() -> i32 {
 #[tokio::main]
 async fn main() {
     let code = match Cli::parse().cmd {
-        Cmd::CatalogGenerate { .. } => not_implemented(),
+        Cmd::CatalogGenerate { check } => catalog_generate::run(&catalog_generate::repo_root(), check),
         Cmd::CatalogVerify { .. } => not_implemented(),
         Cmd::ChartDocs { .. } => not_implemented(),
         Cmd::RotateSecrets { .. } => not_implemented(),
