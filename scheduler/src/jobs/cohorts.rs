@@ -249,7 +249,7 @@ mod tests {
     fn ctx_for(ch: FakeCh) -> JobCtx<FakeCh> {
         JobCtx {
             ch,
-            http: reqwest::Client::new(),
+            http: crate::jobs::http::http_client(),
             endpoints: Endpoints::from_env(),
         }
     }

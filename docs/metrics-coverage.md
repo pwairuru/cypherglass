@@ -25,9 +25,10 @@ Chart page design is catalogued separately: `docs/charts/chart-catalog.yaml`
 - Scheduled ingest (price/marts/external) was removed with the Python Celery
   worker. Those tables keep serving existing rows; the Rust `scheduler`
   (`scheduler/`, compose profile `worker`) now runs them on beat
-  (`poll_funding`, `poll_fear_greed`, `poll_etf_flows`, `poll_macro`,
-  `poll_lightning`, address sweeper/cohorts/USD + chart-alert evaluation —
-  keyed jobs skip cleanly when their `.env` key is empty).
+  (`poll_price_hourly`, `poll_funding`, `poll_fear_greed`, `poll_cross_asset`,
+  `poll_macro`, `poll_etf_flows`, `poll_lightning`, address sweeper/cohorts/USD
+  + chart-alert evaluation — keyed jobs skip cleanly when their `.env` key is
+  empty).
 
 ## LookIntoBitcoin (bitcoinmagazinepro.com/charts -> lookintobitcoin.com) mapping
 

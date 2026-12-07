@@ -62,13 +62,6 @@ pub struct JobCtx<C> {
     pub endpoints: Endpoints,
 }
 
-impl<C: Ch> JobCtx<C> {
-    /// Execute raw SQL, mapping backend failures to [`JobError::ClickHouse`].
-    pub async fn execute(&self, sql: &str) -> Result<(), JobError> {
-        self.ch.execute(sql).await.map_err(JobError::ClickHouse)
-    }
-}
-
 /// Run one job by name.
 ///
 /// HTTP jobs (`price-hourly`, `funding`, `fear-greed`, `cross-asset`),
@@ -131,7 +124,7 @@ mod tests {
     fn test_ctx(execute_err: Option<String>) -> JobCtx<FakeCh> {
         JobCtx {
             ch: FakeCh { execute_err },
-            http: reqwest::Client::new(),
+            http: crate::jobs::http::http_client(),
             endpoints: Endpoints::from_env(),
         }
     }
@@ -168,16 +161,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clickhouse_execute_errors_map_to_job_error() {
+    async fn clickhouse_execute_errors_propagate() {
         let ctx = test_ctx(Some("down".to_string()));
-        let err = ctx.execute("SELECT 1").await.unwrap_err();
-        match err {
-            JobError::ClickHouse(msg) => assert!(
-                msg.contains("down"),
-                "clickhouse error should propagate, got: {}",
-                msg
-            ),
-            other => panic!("expected ClickHouse error, got: {}", other),
-        }
+        let err = ctx.ch.execute("SELECT 1").await.unwrap_err();
+        assert!(
+            err.contains("down"),
+            "clickhouse error should propagate, got: {}",
+            err
+        );
     }
 }

@@ -135,7 +135,7 @@ fn format_outcome(outcome: &JobOutcome, elapsed_ms: u64) -> String {
 fn build_ctx(settings: &Settings) -> JobCtx<ChClient> {
     JobCtx {
         ch: ChClient::from_settings(settings),
-        http: reqwest::Client::new(),
+        http: crate::jobs::http::http_client(),
         endpoints: Endpoints::from_env(),
     }
 }
@@ -167,7 +167,7 @@ async fn run_job_loop(
                         Some(note) => tracing::info!(job = name, skipped = note, elapsed_ms = t.elapsed().as_millis() as u64, "ingest tick"),
                         None => tracing::info!(job = name, inserted = outcome.inserted, elapsed_ms = t.elapsed().as_millis() as u64, "ingest tick"),
                     },
-                    Err(err) => tracing::warn!(job = name, error = %err, "ingest tick failed"),
+                    Err(err) => tracing::warn!(job = name, error = %err, elapsed_ms = t.elapsed().as_millis() as u64, "ingest tick failed"),
                 }
             }
             _ = shutdown.changed() => {
@@ -191,7 +191,7 @@ async fn run_once(job: &str, day: Option<NaiveDate>) {
             );
         }
         Err(err) => {
-            eprintln!("error: {}", err);
+            eprintln!("error: {} elapsed_ms={}", err, t.elapsed().as_millis());
             std::process::exit(1);
         }
     }
@@ -210,7 +210,12 @@ async fn run_all_once() {
                 format_outcome(&outcome, t.elapsed().as_millis() as u64)
             ),
             Err(err) => {
-                eprintln!("job={} error: {}", name, err);
+                eprintln!(
+                    "job={} error: {} elapsed_ms={}",
+                    name,
+                    err,
+                    t.elapsed().as_millis()
+                );
                 failed += 1;
             }
         }
@@ -232,7 +237,7 @@ async fn serve() {
 
     tracing::info!(interval_secs = interval, "scheduler started");
     let (shutdown_tx, _) = tokio::sync::watch::channel(false);
-    let http = reqwest::Client::new();
+    let http = crate::jobs::http::http_client();
     let mut handles = Vec::new();
     for (index, (name, secs)) in schedule::JOBS.iter().enumerate() {
         let ctx = JobCtx {

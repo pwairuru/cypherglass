@@ -1,5 +1,6 @@
 pub mod cohorts;
 pub mod external;
+pub mod http;
 pub mod price;
 pub mod sweeper;
 

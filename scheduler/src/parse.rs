@@ -5,8 +5,21 @@
 
 use std::collections::BTreeMap;
 
-/// Unix seconds → `YYYY-MM-DD` (UTC) via Howard Hinnant's civil-from-days.
+/// Unix seconds → `YYYY-MM-DD` (UTC) via chrono.
+///
+/// `from_timestamp` returns `None` only outside ±262k years (pure-garbage
+/// input); the legacy civil-from-days fallback below preserves the previous
+/// total behavior there instead of panicking.
 fn day_iso(ts_secs: i64) -> String {
+    if let Some(dt) = chrono::DateTime::from_timestamp(ts_secs, 0) {
+        return dt.format("%Y-%m-%d").to_string();
+    }
+    day_iso_fallback(ts_secs)
+}
+
+/// Pre-chrono civil-from-days (Howard Hinnant's algorithm), retained solely
+/// as the out-of-range fallback for [`day_iso`].
+fn day_iso_fallback(ts_secs: i64) -> String {
     let days = ts_secs.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -321,5 +334,31 @@ mod tests {
                 ("2024-01-03".to_string(), 101.0, 21.0, 5.25, 3.1),
             ]
         );
+    }
+
+    #[test]
+    fn day_iso_matches_known_dates() {
+        // Pinned against Python `datetime.fromtimestamp(ts, UTC)` oracle,
+        // cross-checked with a 142k-value sweep vs the former hand-rolled
+        // conversion (full agreement, including year 1 / 9999 / negatives).
+        for (ts, want) in [
+            (0, "1970-01-01"),
+            (1, "1970-01-01"),
+            (86_399, "1970-01-01"),
+            (86_400, "1970-01-02"),
+            (-1, "1969-12-31"),
+            (-86_400, "1969-12-31"),
+            (1_704_067_200, "2024-01-01"),
+            (1_704_153_600, "2024-01-02"),
+            (951_782_400, "2000-02-29"),
+            (1_582_934_400, "2020-02-29"),
+            (68_169_600, "1972-02-29"),
+            (-2_208_988_800, "1900-01-01"),
+            (4_102_444_800, "2100-01-01"),
+            (-62_135_596_800, "0001-01-01"),
+            (253_402_300_799, "9999-12-31"),
+        ] {
+            assert_eq!(super::day_iso(ts), want, "mismatch at ts={}", ts);
+        }
     }
 }

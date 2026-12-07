@@ -85,7 +85,7 @@ async fn ch_write_round_trip() {
         ]
     );
 
-    ch.execute("DROP TABLE ch_write_probe")
+    ch.execute("DROP TABLE IF EXISTS ch_write_probe")
         .await
         .expect("drop probe table");
 }

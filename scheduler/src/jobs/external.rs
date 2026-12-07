@@ -9,6 +9,7 @@
 //! dominance/total only on today's row).
 
 use crate::ch::Ch;
+use crate::jobs::http::{as_f64, get_json, http_error};
 use crate::parse::{cpi_yoy, merge_macro};
 use crate::parse::{parse_1ml, parse_etf_csv, parse_fng, parse_funding, parse_kraken_ohlc};
 use crate::schedule::{JobCtx, JobError, JobOutcome};
@@ -16,6 +17,20 @@ use chrono::Utc;
 use serde_json::Value;
 
 const SYMBOL: &str = "BTCUSDT";
+
+/// Reject ETF CSV bodies larger than this before parsing: an unbounded
+/// upstream (or a misconfigured local path) must fail fast, not OOM the job.
+const ETF_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Fail when an ETF CSV body exceeds [`ETF_MAX_BYTES`].
+fn ensure_csv_size(len: usize) -> Result<(), JobError> {
+    if len > ETF_MAX_BYTES {
+        return Err(JobError::Config(format!(
+            "ETF_FLOW_CSV exceeds {ETF_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
 
 /// FRED series ID → `marts.macro_daily` column (values converted on load:
 /// M2 in $B → $T, CPI level → YoY %).
@@ -37,36 +52,6 @@ fn now_strings() -> (String, String) {
         now.date().format("%Y-%m-%d").to_string(),
         now.format("%Y-%m-%d %H:%M:%S").to_string(),
     )
-}
-
-/// A JSON string-or-number coerced to `f64`.
-fn as_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-async fn get_json<C: Ch>(
-    ctx: &JobCtx<C>,
-    url: String,
-    params: &[(&str, &str)],
-) -> Result<Value, JobError> {
-    let resp = ctx
-        .http
-        .get(url)
-        .query(params)
-        .send()
-        .await
-        .map_err(|e| JobError::Http(e.to_string()))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(JobError::Http(format!("upstream status {status}")));
-    }
-    resp.json::<Value>()
-        .await
-        .map_err(|e| JobError::Http(e.to_string()))
 }
 
 /// Poll Alternative.me fear/greed into `marts.fear_greed_daily`.
@@ -356,24 +341,18 @@ pub async fn poll_etf_flows<C: Ch>(ctx: &JobCtx<C>) -> Result<JobOutcome, JobErr
         });
     };
     let text = if source.starts_with("http://") || source.starts_with("https://") {
-        let resp = ctx
-            .http
-            .get(&source)
-            .send()
-            .await
-            .map_err(|e| JobError::Http(e.to_string()))?;
+        let resp = ctx.http.get(&source).send().await.map_err(http_error)?;
         let status = resp.status();
         if !status.is_success() {
             return Err(JobError::Http(format!("upstream status {status}")));
         }
-        resp.text()
-            .await
-            .map_err(|e| JobError::Http(e.to_string()))?
+        resp.text().await.map_err(http_error)?
     } else {
         tokio::fs::read_to_string(&source)
             .await
             .map_err(|e| JobError::Config(format!("ETF_FLOW_CSV unreadable: {e}")))?
     };
+    ensure_csv_size(text.len())?;
     let (_, now) = now_strings();
     let rows: Vec<Vec<Value>> = parse_etf_csv(&text)
         .into_iter()
@@ -467,7 +446,7 @@ mod tests {
     fn ctx_for(ch: FakeCh, stub_base: &str) -> JobCtx<FakeCh> {
         JobCtx {
             ch,
-            http: reqwest::Client::new(),
+            http: crate::jobs::http::http_client(),
             endpoints: Endpoints {
                 binance_spot: stub_base.to_string(),
                 binance_fapi: stub_base.to_string(),
@@ -959,5 +938,86 @@ mod tests {
             outcome.skipped
         );
         assert!(ctx.ch.rows_for("marts.lightning_daily").is_empty());
+    }
+
+    #[test]
+    fn csv_size_cap_boundary() {
+        assert!(super::ensure_csv_size(super::ETF_MAX_BYTES).is_ok());
+        match super::ensure_csv_size(super::ETF_MAX_BYTES + 1) {
+            Err(JobError::Config(msg)) => assert!(
+                msg.contains("exceeds"),
+                "oversize error must say exceeds, got: {}",
+                msg
+            ),
+            other => panic!("expected Config error, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn etf_oversize_csv_fails_config() {
+        let _guard = ENV_LOCK.lock().await;
+        let path = std::env::temp_dir().join("sched-etf-oversize.csv");
+        std::fs::write(
+            &path,
+            format!(
+                "day,flow_btc,flow_usd\n{}",
+                "9".repeat(super::ETF_MAX_BYTES)
+            ),
+        )
+        .expect("write oversize csv");
+        std::env::set_var("ETF_FLOW_CSV", &path);
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let err = poll_etf_flows(&ctx)
+            .await
+            .expect_err("oversize csv must fail");
+
+        std::env::remove_var("ETF_FLOW_CSV");
+        let _ = std::fs::remove_file(&path);
+        match err {
+            JobError::Config(msg) => assert!(
+                msg.contains("exceeds"),
+                "oversize error must say exceeds, got: {}",
+                msg
+            ),
+            other => panic!("expected Config error, got: {}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn http_error_redacts_secret_query_params() {
+        // Closed port → transport error, whose Display carries the request
+        // URL including the secret query param.
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let stub = test_support::start(HashMap::new()).await;
+        let ch = FakeCh::new();
+        let ctx = ctx_for(ch, &stub.base);
+
+        let err = get_json(
+            &ctx,
+            format!("http://127.0.0.1:{port}/network/stats"),
+            &[("token", "SUPER-SECRET-VALUE")],
+        )
+        .await
+        .expect_err("closed port must fail");
+
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("SUPER-SECRET-VALUE"),
+            "secret query must not surface, got: {}",
+            msg
+        );
+        assert!(
+            msg.contains("127.0.0.1"),
+            "host must stay for debuggability, got: {}",
+            msg
+        );
     }
 }

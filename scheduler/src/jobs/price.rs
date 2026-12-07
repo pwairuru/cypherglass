@@ -6,6 +6,7 @@
 //! (`source,symbol,ts,open,high,low,close,volume`) with `ts` in unix seconds.
 
 use crate::ch::Ch;
+use crate::jobs::http::{as_f64, get_json};
 use crate::schedule::{JobCtx, JobError, JobOutcome};
 use serde_json::Value;
 
@@ -43,36 +44,6 @@ fn as_ts(v: &Value) -> Option<i64> {
     }
     let ts = as_i64(v)?;
     (ts >= 0).then_some(ts)
-}
-
-/// A JSON string-or-number coerced to `f64`.
-fn as_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-async fn get_json<C: Ch>(
-    ctx: &JobCtx<C>,
-    url: String,
-    params: &[(&str, &str)],
-) -> Result<Value, JobError> {
-    let resp = ctx
-        .http
-        .get(url)
-        .query(params)
-        .send()
-        .await
-        .map_err(|e| JobError::Http(e.to_string()))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(JobError::Http(format!("upstream status {status}")));
-    }
-    resp.json::<Value>()
-        .await
-        .map_err(|e| JobError::Http(e.to_string()))
 }
 
 /// Binance klines array → rows. Kline `openTime` is millis; `ts` is unix
@@ -194,7 +165,7 @@ mod tests {
     fn ctx_for(ch: FakeCh, stub_base: &str) -> JobCtx<FakeCh> {
         JobCtx {
             ch,
-            http: reqwest::Client::new(),
+            http: crate::jobs::http::http_client(),
             endpoints: Endpoints {
                 binance_spot: stub_base.to_string(),
                 binance_fapi: stub_base.to_string(),
