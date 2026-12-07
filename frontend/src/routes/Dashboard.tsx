@@ -32,16 +32,54 @@ const VIEW_TABS = [
 
 type ViewId = (typeof VIEW_TABS)[number]["id"];
 
-const PIN_KEY = "cg-pinned:v1";
+const PIN_PREFIX = "cg-pinned:";
+const PIN_VERSION = 1;
 
-function loadPinned(): string[] {
+export type PinnedScope = string | null | undefined;
+
+export function pinKeyFor(scope?: PinnedScope): string {
+  if (scope) return `${PIN_PREFIX}${scope}:v${PIN_VERSION}`;
+  return `${PIN_PREFIX}v${PIN_VERSION}`;
+}
+
+export function loadPinned(scope?: PinnedScope): string[] {
   try {
-    const raw = localStorage.getItem(PIN_KEY);
-    if (!raw) return [];
+    const raw = localStorage.getItem(pinKeyFor(scope));
+    if (!raw) {
+      // One-time migration from the pre-fix global pin list: attribute it to
+      // the first signed-in user who loads after the upgrade, then remove
+      // the global copy so a second user does not inherit it.
+      if (scope) {
+        const legacyRaw = localStorage.getItem(`${PIN_PREFIX}v${PIN_VERSION}`);
+        if (legacyRaw) {
+          try {
+            localStorage.setItem(pinKeyFor(scope), legacyRaw);
+          } catch {
+              /* ignore */
+          }
+          try {
+            localStorage.removeItem(`${PIN_PREFIX}v${PIN_VERSION}`);
+          } catch {
+            /* ignore */
+          }
+          const arr = JSON.parse(legacyRaw);
+          return Array.isArray(arr) ? arr.filter((x) => typeof x === "string").slice(0, 4) : [];
+        }
+      }
+      return [];
+    }
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? arr.filter((x) => typeof x === "string").slice(0, 4) : [];
   } catch {
     return [];
+  }
+}
+
+export function savePinned(scope: PinnedScope, pinned: string[]): void {
+  try {
+    localStorage.setItem(pinKeyFor(scope), JSON.stringify(pinned));
+  } catch {
+    /* ignore */
   }
 }
 import {
@@ -95,17 +133,19 @@ export const toMsBars = (bars: OhlcBar[]): OhlcBar[] =>
     return { ...b, time: b.time < 1e11 ? b.time * 1000 : b.time };
   });
 
-// Persist drawings on chart change events (chart:updated covers renders after
-// drawing gestures; drawing:* covers select/delete flows).
+// drawing:* events mutate the store and persist immediately. chart:updated
+// fires after *every* ECharts frame (including each pan frame), so it is
+// debounced: a drag must not serialize drawings + hit localStorage 60x/s.
 const DRAWING_SAVE_EVENTS = [
-  "chart:updated",
   "drawing:deleted",
   "drawing:selected",
   "drawing:deselected",
 ] as const;
+const DRAWING_SAVE_DEBOUNCE_MS = 300;
 
 function ChartCard({
   chartKey,
+  scope,
   title,
   description,
   headerRight,
@@ -114,6 +154,8 @@ function ChartCard({
   defaultMode = "line",
 }: {
   chartKey: string;
+  /** Per-user namespace (user id). Null = anonymous (legacy global keys). */
+  scope: string | null;
   title: string;
   description?: string;
   headerRight?: ReactNode;
@@ -127,6 +169,15 @@ function ChartCard({
   const chartFillRef = useRef<HTMLDivElement>(null);
   const saveCleanup = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Live scope for the debounced save handlers: the user can sign in/out
+  // while the chart (and its subscriptions) stays mounted, and saves must
+  // always land in the *current* user's namespace.
+  const scopeRef = useRef<string | null>(scope);
+  scopeRef.current = scope;
+  // Scope the live chart was last loaded for. Guards the scope-swap effect
+  // below so the initial mount (already restored by handleReady) is not
+  // restored twice.
+  const loadedScope = useRef<string | null | undefined>(undefined);
   const [activeChart, setActiveChart] = useState<QFChart | null>(null);
   const [isFull, setIsFull] = useState(false);
   const [ioError, setIoError] = useState<string | null>(null);
@@ -150,24 +201,60 @@ function ChartCard({
   );
 
   // Stable across renders (deps: chartKey) so chart effects listing onReady
-  // in their deps arrays don't rebuild in a loop.
+  // in their deps arrays don't rebuild in a loop. Saves read the live
+  // scopeRef so an account switch without remount still persists correctly.
   const handleReady = useCallback((chart: QFChart) => {
     // A rebuilt chart fires onReady again: drop the previous chart's
     // listeners first, otherwise saves duplicate and dead charts leak.
     saveCleanup.current?.();
     chartRef.current = chart;
     setActiveChart(chart);
-    restoreDrawings(chart, loadDrawings(chartKey));
-    const save = () => saveDrawings(chartKey, snapshotDrawings(chart));
-    for (const ev of DRAWING_SAVE_EVENTS) chart.events?.on(ev, save);
+    restoreDrawings(chart, loadDrawings(chartKey, scopeRef.current));
+    loadedScope.current = scopeRef.current;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      timer = null;
+      saveDrawings(chartKey, snapshotDrawings(chart), scopeRef.current);
+    };
+    const saveNow = () => {
+      if (timer !== null) clearTimeout(timer);
+      flush();
+    };
+    const scheduleSave = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(flush, DRAWING_SAVE_DEBOUNCE_MS);
+    };
+    chart.events?.on("chart:updated", scheduleSave);
+    // End of any pan/draw gesture: persist once, immediately.
+    chart.events?.on("mouse:up", saveNow);
+    for (const ev of DRAWING_SAVE_EVENTS) chart.events?.on(ev, saveNow);
     saveCleanup.current = () => {
-      for (const ev of DRAWING_SAVE_EVENTS) chart.events?.off?.(ev, save);
+      chart.events?.off?.("chart:updated", scheduleSave);
+      chart.events?.off?.("mouse:up", saveNow);
+      for (const ev of DRAWING_SAVE_EVENTS) chart.events?.off?.(ev, saveNow);
+      if (timer !== null) {
+        clearTimeout(timer);
+        flush();
+      }
     };
   }, [chartKey]);
 
+  // Account switch on the same machine: swap the live chart to the new
+  // user's drawings without remounting (remounting would replace DOM nodes
+  // like the grain/range buttons out from under the user). handleReady
+  // covers the initial mount and chart rebuilds via loadedScope.
+  useEffect(() => {
+    if (loadedScope.current === scope) return;
+    loadedScope.current = scope;
+    const chart = chartRef.current;
+    if (!chart) return;
+    clearChartDrawings(chart);
+    restoreDrawings(chart, loadDrawings(chartKey, scope));
+  }, [scope, chartKey]);
+
   const persist = () => {
     const chart = chartRef.current;
-    if (chart) saveDrawings(chartKey, snapshotDrawings(chart));
+    if (chart) saveDrawings(chartKey, snapshotDrawings(chart), scope);
   };
 
   const toggleFullscreen = () => {
@@ -179,7 +266,7 @@ function ChartCard({
 
   const handleExport = () => {
     setIoError(null);
-    const json = exportDrawings(chartKey);
+    const json = exportDrawings(chartKey, scope);
     if (!json) {
       setIoError("No saved drawings to export yet.");
       return;
@@ -197,7 +284,7 @@ function ChartCard({
   const handleImportFile = async (file: File) => {
     setIoError(null);
     try {
-      importDrawings(chartKey, await file.text());
+      importDrawings(chartKey, await file.text(), scope);
     } catch {
       setIoError("Import failed: not a valid drawings file.");
       return;
@@ -205,7 +292,7 @@ function ChartCard({
     const chart = chartRef.current;
     if (chart) {
       clearChartDrawings(chart);
-      restoreDrawings(chart, loadDrawings(chartKey));
+      restoreDrawings(chart, loadDrawings(chartKey, scope));
       persist();
     }
   };
@@ -338,28 +425,33 @@ function ChartStatus({
 }
 
 export default function Dashboard() {
-  const { token, logout } = useAuth();
+  const { token, user, logout } = useAuth();
+  // Per-user namespace for local-only UI state (drawings, pins). Stable id
+  // keeps a rename from orphaning data; null = anonymous (legacy keys).
+  const scope = user?.id ?? null;
   const { density, setDensity } = useTheme();
   const [selected, setSelected] = useState<string | null>(null);
   const [grain, setGrain] = useState<string | null>(null);
   const [rangeDays, setRangeDays] = useState<number>(7);
   const [overlay, setOverlay] = useState<"none" | "price">("price");
   const [view, setView] = useState<ViewId>("single");
-  const [pinned, setPinned] = useState<string[]>(() => loadPinned());
-  const [dcaAmount, setDcaAmount] = useState<string>("100");
-  const [dcaEveryDays, setDcaEveryDays] = useState<number>(7);
+  const [pinned, setPinned] = useState<string[]>(() => loadPinned(user?.id ?? null));
+
+  // Switching accounts on the same machine must not show the previous
+  // user's pins: reload from the newly scoped key.
+  useEffect(() => {
+    setPinned(loadPinned(scope));
+  }, [scope]);
 
   const togglePin = (key: string) => {
     setPinned((prev) => {
       const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key].slice(0, 4);
-      try {
-        localStorage.setItem(PIN_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
+      savePinned(scope, next);
       return next;
     });
   };
+  const [dcaAmount, setDcaAmount] = useState<string>("100");
+  const [dcaEveryDays, setDcaEveryDays] = useState<number>(7);
 
   const metricsQuery = useQuery({
     queryKey: ["metrics", token],
@@ -629,6 +721,7 @@ export default function Dashboard() {
           {isPriceMetric && (
           <ChartCard
             chartKey={`price-${priceGrain}`}
+            scope={scope}
             title="BTC/USDT"
             description={PRICE_HERO_COPY}
             supportsCandles
@@ -656,6 +749,7 @@ export default function Dashboard() {
           {activeMetric && !isPriceMetric && (
             <ChartCard
               chartKey={activeMetric.id}
+              scope={scope}
               title={activeMetric.title}
               description={mainDescription}
               supportsCandles={overlay === "price" && (overlayBars?.length ?? 0) > 0}

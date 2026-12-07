@@ -1,15 +1,15 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { apiFetch } from "../lib/api";
+import { apiFetch, fetchMe } from "../lib/api";
 import { AuthProvider } from "../context/AuthContext";
 import { ThemeProvider } from "../context/ThemeContext";
 import { QFChart } from "@qfo/qfchart";
 import Dashboard from "./Dashboard";
 import { toMsBars } from "./Dashboard";
 
-vi.mock("../lib/api", () => ({ apiFetch: vi.fn() }));
+vi.mock("../lib/api", () => ({ apiFetch: vi.fn(), fetchMe: vi.fn() }));
 
 vi.mock("@qfo/qfchart", () => {
   const mockPlugin = () => ({ activate: vi.fn(), deactivate: vi.fn() });
@@ -54,6 +54,10 @@ vi.mock("@qfo/qfchart", () => {
 const mockedFetch = vi.mocked(apiFetch);
 
 function mockApi() {
+  // Default: anonymous session (user unresolved, token kept). The rejection
+  // must not match AuthContext's 401 cleanup regex, or the token would be
+  // cleared and every query disabled.
+  vi.mocked(fetchMe).mockRejectedValue(new Error("unexpected path /api/v1/auth/me"));
   mockedFetch.mockImplementation((path: string) => {
     if (path === "/api/v1/metrics")
       return Promise.resolve([
@@ -319,5 +323,78 @@ describe("Dashboard QFChart integration", () => {
     const text = screen.getAllByRole("menuitem", { name: /^text$/i })[0];
     expect(rect).not.toBeDisabled();
     expect(text).not.toBeDisabled();
+  });
+
+  it("isolates drawings per user: user-a never sees user-b's drawings", async () => {
+    const one = [
+      { id: "line-a", type: "line", points: [{ timeIndex: 0, value: 1 }, { timeIndex: 1, value: 2 }] },
+    ];
+    const two = [
+      { id: "line-b1", type: "line", points: [{ timeIndex: 0, value: 1 }, { timeIndex: 1, value: 2 }] },
+      { id: "line-b2", type: "line", points: [{ timeIndex: 0, value: 1 }, { timeIndex: 5, value: 3 }] },
+    ];
+    localStorage.setItem("cg-drawings:user-a:price-daily:v1", JSON.stringify({ version: 1, state: one }));
+    localStorage.setItem("cg-drawings:user-b:price-daily:v1", JSON.stringify({ version: 1, state: two }));
+    const start = vi.mocked(QFChart).mock.results.length;
+    vi.mocked(fetchMe).mockResolvedValue({ id: "user-a", username: "a", email: null, display_name: null, npub: null, avatar_url: null, is_admin: false, providers: [] });
+    mockedFetch.mockImplementation((path: string) => {
+      if (path === "/api/v1/metrics")
+        return Promise.resolve([
+          { id: "price_ohlc_daily", title: "BTC/USDT / Day", category: "price" },
+          { id: "mvrv_daily", title: "MVRV / Day", category: "valuation" },
+        ]);
+      if (path === "/api/v1/metrics/coverage")
+        return Promise.resolve({ min_day: "2024-01-01", max_day: "2024-02-01" });
+      if (path.includes("/series"))
+        return Promise.resolve({ points: [{ t: "2024-01-15T00:00:00Z", v: 1.5 }], unit: "" });
+      if (path.includes("/ohlc"))
+        return Promise.resolve({ bars: [{ time: 1704067200000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] });
+      return Promise.reject(new Error(`unexpected path ${path}`));
+    });
+    renderDashboard();
+    await screen.findByTestId("price-chart");
+    // The signed-in user resolves async (anon mount, then scope swap to
+    // user-a). Poll until user-a's drawing lands on the live chart.
+    // (QFChart mocks accumulate across tests in this file, so only inspect
+    // instances created by this render.)
+    const mine = () => vi.mocked(QFChart).mock.results.slice(start).map((r) => r.value as {
+      addDrawing: ReturnType<typeof vi.fn>;
+    });
+    await waitFor(() => {
+      const calls = mine().flatMap((i) => i.addDrawing.mock.calls);
+      expect(calls.length).toBeGreaterThan(0);
+    });
+    // Every restored drawing must be user-a's own: never user-b's.
+    const calls = mine().flatMap((i) => i.addDrawing.mock.calls);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const [d] of calls) {
+      expect((d as { id: string }).id).toBe("line-a");
+    }
+    // user-b's copy is untouched.
+    expect(JSON.parse(localStorage.getItem("cg-drawings:user-b:price-daily:v1")!).state).toHaveLength(2);
+  });
+
+  it("isolates pinned lists per user", async () => {
+    localStorage.setItem("cg-pinned:user-a:v1", JSON.stringify(["price"]));
+    localStorage.setItem("cg-pinned:user-b:v1", JSON.stringify(["other"]));
+    vi.mocked(fetchMe).mockResolvedValue({ id: "user-a", username: "a", email: null, display_name: null, npub: null, avatar_url: null, is_admin: false, providers: [] });
+    mockedFetch.mockImplementation((path: string) => {
+      if (path === "/api/v1/metrics")
+        return Promise.resolve([
+          { id: "price_ohlc_daily", title: "BTC/USDT / Day", category: "price" },
+          { id: "mvrv_daily", title: "MVRV / Day", category: "valuation" },
+        ]);
+      if (path === "/api/v1/metrics/coverage")
+        return Promise.resolve({ min_day: "2024-01-01", max_day: "2024-02-01" });
+      if (path.includes("/series"))
+        return Promise.resolve({ points: [{ t: "2024-01-15T00:00:00Z", v: 1.5 }], unit: "" });
+      if (path.includes("/ohlc"))
+        return Promise.resolve({ bars: [{ time: 1704067200000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] });
+      return Promise.reject(new Error(`unexpected path ${path}`));
+    });
+    renderDashboard();
+    await screen.findByTestId("price-chart");
+    expect(await screen.findByText("Pinned: price")).toBeInTheDocument();
+    expect(screen.queryByText("Pinned: other")).not.toBeInTheDocument();
   });
 });
