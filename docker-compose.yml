@@ -188,6 +188,31 @@ services:
       timeout: 5s
       retries: 3
 
+  scheduler:
+    build:
+      context: .
+      dockerfile: scheduler/Dockerfile
+    container_name: cypherglass-scheduler
+    profiles: ["worker"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cypher}:${POSTGRES_PASSWORD:-cypher}@pg:5432/${POSTGRES_DB:-cypher}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-bitcoin}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bitcoin_clickhouse}
+      CLICKHOUSE_DATABASE: bitcoin
+      FRED_API_KEY: ${FRED_API_KEY:-}
+      ETF_FLOW_CSV: ${ETF_FLOW_CSV:-}
+      ONE_ML_TOKEN: ${ONE_ML_TOKEN:-}
+    # Bare invocation runs the serve loop (no args = Serve).
+    command: ["/usr/local/bin/scheduler"]
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
