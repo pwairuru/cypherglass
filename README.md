@@ -157,6 +157,24 @@ The chart parity programme is documented as a catalog-driven spec, not ad-hoc co
 - `cargo run -p tooling -- catalog-generate` — YAML → typed frontend catalog + backend JSON.
 - `cargo run -p scheduler` — chart-alert evaluation loop (separate binary).
 
+### Scheduler worker (ingest beat)
+
+The `scheduler` binary (`scheduler/`, 10 jobs: price OHLC, funding, fear/greed,
+ETF flows, macro/FRED, lightning/1ML, address sweeper + cohorts + USD,
+chart-alert evaluation) replaces the removed Python Celery worker:
+
+- `cargo run -p scheduler serve` (or bare `cargo run -p scheduler`) — serve loop:
+  jobs run on their beat cadence plus a chart-alert tick every
+  `SCHEDULER_INTERVAL_SECS` (default 300, min 30).
+- `cargo run -p scheduler -- run-once <job> [--day YYYY-MM-DD]` — single job once
+  (prints rows/skipped status; exits non-zero on error).
+- `cargo run -p scheduler -- run-all-once` — every job once, top to bottom.
+- `cargo run -p scheduler -- --list-jobs` — job names + cadences.
+- Compose: `docker compose --profile worker up scheduler` — builds
+  `scheduler/Dockerfile`, waits for healthy `pg` + `clickhouse`, runs the serve
+  loop. Keyed jobs skip cleanly when their key is empty in `.env`
+  (`FRED_API_KEY`, `ETF_FLOW_CSV`, `ONE_ML_TOKEN`); keyless jobs still run.
+
 Implemented routes: `/charts` (109-card catalog), `/charts/:chartId` (catalog-driven chart host), `/compare`, `/alerts`, `/layouts`. Backend routes: `/api/v1/charts`, `/api/v1/charts/{id}/series`, `/api/v1/charts/{id}/series.csv`, `/api/v1/charts/layouts`, `/api/v1/charts/{id}/annotations`, `/api/v1/alerts`. See `docs/charts/implementation-status.md` for verified status and remaining data-dependent charts.
 
 ## Security notes
